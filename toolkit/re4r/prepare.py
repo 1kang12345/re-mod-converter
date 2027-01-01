@@ -201,7 +201,29 @@ def extract_physics_plan(source, rig_result, template_info, target_hip_height, p
         _main_memo[i] = r
         return r
 
-    candidate = [bool((not is_main[i]) and (not has_main(i)) and bone_mass[i] > 1e-6) for i in range(nb)]
+    # Exclude rigid accessory root bones (hat/cap/crown/horn/glasses/headband/weapon/bag) from physics
+    # simulation so rigid head/body gear stays firmly mounted to Head/Spine while its dangling child
+    # ribbons/tassels still form valid physics chains.
+    _RIGID_ACCESSORY_TOKENS = (
+        "帽子", "hat", "cap", "helmet", "crown", "tiara", "glasses", "眼鏡", "眼镜",
+        "horn", "角", "headband", "hairpin", "发卡", "发箍", "headphone", "耳机",
+        "mask", "面具", "weapon", "武器", "shield", "盾",
+    )
+
+    def _is_rigid_accessory_bone(i):
+        nm = (source.bones[i]["name"] or "").strip()
+        low = nm.lower()
+        # Only catch rigid mounts (not soft ribbon/strap/tassel children like '左帽带1_1' / '帽带2')
+        if any(soft in nm or soft in low for soft in ("带", "帶", "绳", "繩", "结", "結", "ribbon", "strap", "tassel", "string", "chain", "飘")):
+            return False
+        if any(tok in nm or tok in low for tok in _RIGID_ACCESSORY_TOKENS):
+            return True
+        return False
+
+    candidate = [
+        bool((not is_main[i]) and (not has_main(i)) and (not _is_rigid_accessory_bone(i)) and bone_mass[i] > 1e-6)
+        for i in range(nb)
+    ]
     cand_set = {i for i in range(nb) if candidate[i]}
 
     # nearest candidate ancestor (skip unweighted helper nodes)
@@ -961,15 +983,25 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
     write_json(prep / "uv_regression.json", uv_regression)
     out["weights"] = dict(target_bone_names=name_list, source_bones_mapped=len(bone_to_name),
                           weighted_source_bones=len(weighted_bones))
-    # ---- closed-form 44 zero-weight guard-bone plan (protects proportions against cutscene overwrites)
-    if guard_bones in ("auto", "on"):
+    # ---- closed-form 44 zero-weight guard-bone plan
+    # In 'auto' mode, only inject *_end guard bones when the master body skeleton already uses *_end
+    # guard bones (matching its cha000.skeleton.5). Injecting *_end bones into cha000_00.mesh while
+    # inheriting a guardless master cha000.skeleton.5 (e.g. Shu) causes a hierarchy mismatch in-game.
+    master_has_guard_bones = any(
+        str(b.get("name", "")).endswith(("_end", "_endL", "_endR"))
+        for b in body_tpl["bones"]
+    )
+    if guard_bones == "on" or (guard_bones == "auto" and master_has_guard_bones):
         gplan = plan_guard_bones(body_tpl["bones"], target_world_positions=None, coincident_neck=False)
         out["guard_bones"] = gplan
         if gplan["enabled"]:
             print(f"[prepare] guard bones: planned={gplan['planned_count']}/{gplan['spec_total']} "
                   f"(skipped={gplan['skipped_count']})", flush=True)
-    elif guard_bones == "off":
-        out["guard_bones"] = dict(enabled=False, planned_count=0, entries=[])
+    elif guard_bones in ("off", "auto"):
+        out["guard_bones"] = dict(enabled=False, planned_count=0, entries=[],
+                                  reason="master_skeleton_has_no_guard_bones" if guard_bones == "auto" else "disabled")
+        if guard_bones == "auto":
+            print("[prepare] guard bones: auto-skipped (master cha000.skeleton.5 has no *_end guard bones)", flush=True)
     else:
         raise ValueError(f"unknown guard_bones mode {guard_bones!r}")
     # ---- automatic 8-point foot sole probes for Cutscene_Feet.lua (measured from converted mesh)
