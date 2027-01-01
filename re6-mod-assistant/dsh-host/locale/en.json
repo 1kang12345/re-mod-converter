@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "RE6 mod planner",
+    "description": "Describe a model path and the character to replace, and this plugin prepares a Resident Evil 6 replacement plan. It scans the configured example folder (default %USERPROFILE%\\RE6ModAssistant\\examples) and accepted records, matches a same-target reference and master, writes the full plan under the data folder (default %USERPROFILE%\\RE6ModAssistant\\plans), and returns only a short summary through the re6_mod tool. Voice sources (a WAV/MP3 folder or ZIP) and grouped model/voice experience reports are supported too. Planning never edits models or archives, installs mods, or launches the game; you must confirm the task contract before any build, and you perform all in-game testing. Disabling the plugin removes the re6_mod tool."
+  }
+}

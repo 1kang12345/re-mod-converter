@@ -1,0 +1,6 @@
+- insert:
+    - id: re6-mod-assistant
+      name: '@local/dsh-re6-mod-assistant'
+      # Paths default to %USERPROFILE%\RE6ModAssistant (see README / index.js).
+      # Override them in this row's config if the example library or game lives elsewhere.
+      config: {}

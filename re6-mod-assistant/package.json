@@ -1,0 +1,24 @@
+{
+  "name": "re6-mod-assistant",
+  "version": "2.0.0",
+  "description": "Multi-game MOD asset inspector, planner, master registry, and offline package verifier (RE6 + RE4R + custom JSON profiles; CLI + MCP stdio server, zero dependencies).",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "re6-mod-assistant": "./cli.mjs",
+    "mod-assistant": "./cli.mjs"
+  },
+  "exports": {
+    ".": "./lib/tool.js",
+    "./cli": "./cli.mjs",
+    "./mcp": "./mcp-server.mjs"
+  },
+  "scripts": {
+    "mcp": "node mcp-server.mjs",
+    "cli": "node cli.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

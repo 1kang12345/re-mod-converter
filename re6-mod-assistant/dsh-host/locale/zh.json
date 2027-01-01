@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "RE6 MOD 方案助手",
+    "description": "在对话中提供模型路径并说明替换哪个角色，即可生成《生化危机6》MOD 替换方案。自动扫描配置的案例目录（默认 %USERPROFILE%\\RE6ModAssistant\\examples）与已验收记录，匹配同目标参考和母版；完整方案写入数据目录（默认 %USERPROFILE%\\RE6ModAssistant\\plans），工具只返回短摘要。也支持语音源（WAV/MP3 目录或 ZIP）和按人物分组的经验总览。方案不会改模型、打包、安装或启动游戏；正式制作前必须由你确认任务合同，实机由你亲自操作。关闭插件后不再提供 re6_mod 工具。"
+  }
+}
