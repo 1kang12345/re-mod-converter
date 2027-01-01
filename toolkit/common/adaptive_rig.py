@@ -344,6 +344,11 @@ class AdaptiveRig:
                 self.source.faces[self.source.materials[mi]["start"]:self.source.materials[mi]["end"]]
                 for mi in self.face_materials
             ]))
+            # Exclude lower-neck vertices below the neck joint so long-neck face shells measure true face height
+            neck_y = float(self.landmarks["neck"][1])
+            ix_head = ix[(head_mass[ix] >= 0.85) & (self.source.v[ix, 1] >= neck_y)]
+            if len(ix_head) >= 20:
+                ix = ix_head
         else:
             ix = np.where(head_mass > 0.9)[0]
         if len(ix) == 0:

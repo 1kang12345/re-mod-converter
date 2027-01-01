@@ -58,6 +58,14 @@ def compute_foot_sole_probes(
             mask = W[:, col] >= 0.35
             if not np.any(mask):
                 mask = W[:, col] > 0.05
+            # Reject stray non-foot cloth/ribbon vertices far above/away from the foot/toe joint
+            if np.any(mask):
+                rel = pos - bp
+                plausible = (
+                    (rel[:, 1] >= -0.25) & (rel[:, 1] <= 0.08)
+                    & (np.abs(rel[:, 0]) <= 0.25) & (np.abs(rel[:, 2]) <= 0.35)
+                )
+                mask = mask & plausible
             if not np.any(mask):
                 side_out[kind] = [list(pt) for pt in DEFAULT_SOLE_PROBES[side][kind]]
                 side_ok = False

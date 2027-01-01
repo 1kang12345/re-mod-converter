@@ -645,9 +645,10 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
     physics_name_set = set(physics_plan["source_bone_to_name"].values()) if physics_plan else set()
     physics_cols = [k for k, nm in enumerate(name_list) if nm in physics_name_set]
 
-    # ---- texture keys and PNG generation
+    # ---- texture keys and PNG generation (deduplicate shared source image + strategy + bg)
     texinfo = source.texture_info()
     used_keys = set()
+    seen_tex_sig = {}
     tex_records = []
     key_of = {}
     for mi, m in enumerate(source.materials):
@@ -657,7 +658,14 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
             continue
         has_tex = bool(m.get("texture_abs") and Path(m["texture_abs"]).is_file())
         if has_tex:
-            base_key = sanitize_key(m["name"]) or sanitize_key(Path(m["tex"]).stem) or f"Mat{mi}"
+            bg_val = (bg_overrides or {}).get(mi)
+            sig = (str(Path(m["texture_abs"]).resolve()).lower(),
+                   "keep" if strat == "keep" else "opaque",
+                   tuple(bg_val) if bg_val is not None else None)
+            if sig in seen_tex_sig:
+                key_of[mi] = seen_tex_sig[sig]
+                continue
+            base_key = sanitize_key(Path(m["tex"]).stem) or sanitize_key(m["name"]) or f"Mat{mi}"
             key = base_key
             if key in used_keys:
                 suffix = 2
@@ -665,6 +673,7 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
                     suffix += 1
                 key = f"{base_key}{suffix}"
             used_keys.add(key)
+            seen_tex_sig[sig] = key
         else:
             col = [int(round(max(0.0, min(1.0, c)) * 255)) for c in m["diffuse"][:3]]
             base_key = f"Solid{col[0]:02X}{col[1]:02X}{col[2]:02X}"
