@@ -423,6 +423,43 @@ class AdaptiveRig:
         depth_full = [dvals[0]] + dvals + [dvals[-1]]
         depth = np.array([depth_full[i] for i in keep], dtype=np.float64)
         out[:, 2] = v[:, 2] * s + np.interp(v[:, 1], anchors, depth)
+
+        # Anti-crush upper-chest / collarbone guard:
+        # When humerus->neck compresses severely (< 0.72x of smooth femur->head torso scale), a naive
+        # piecewise Y-warp crushes the collarbone into a flat shelf right under the chin and exaggerates
+        # chest height & forward bust projection. Smooth the central torso linearly from femur->head and
+        # match its Z aspect ratio isotropically, tapering smoothly back to exact shoulder height laterally.
+        sy_f = 0.5 * (L["l_femur"][1] + L["r_femur"][1])
+        sy_h = 0.5 * (L["l_humerus"][1] + L["r_humerus"][1])
+        sy_n = float(L["neck"][1]); sy_hd = float(L["head"][1])
+        ty_f = 0.5 * (T["l_femur"][1] + T["r_femur"][1])
+        ty_h = 0.5 * (T["l_humerus"][1] + T["r_humerus"][1])
+        ty_n = float(T["neck"][1]); ty_hd = float(T["head"][1])
+        sh_x_src = abs(L["l_humerus"][0] - 0.5 * (L["l_humerus"][0] + L["r_humerus"][0]))
+        if (sy_n - sy_h) > 1e-4 and (sy_hd - sy_f) > 1e-4:
+            r_hn = (ty_n - ty_h) / ((sy_n - sy_h) * s)
+            r_torso = (ty_hd - ty_f) / ((sy_hd - sy_f) * s)
+            if r_hn < 0.72 * r_torso and r_torso < 1.05:
+                in_torso = (v[:, 1] > sy_f) & (v[:, 1] < sy_hd)
+                if np.any(in_torso):
+                    u_t = np.clip((v[in_torso, 1] - sy_f) / (sy_hd - sy_f), 0.0, 1.0)
+                    y_smooth = ty_f + u_t * (ty_hd - ty_f)
+                    tz_f = 0.5 * (T["l_femur"][2] + T["r_femur"][2])
+                    tz_hd = float(T["head"][2])
+                    sz_f = 0.5 * (L["l_femur"][2] + L["r_femur"][2])
+                    sz_hd = float(L["head"][2])
+                    dz_smooth = (tz_f - sz_f * s) + u_t * ((tz_hd - sz_hd * s) - (tz_f - sz_f * s))
+                    z_smooth = v[in_torso, 2] * s + dz_smooth
+                    if r_torso < 0.98:
+                        z_spine = tz_f + u_t * (tz_hd - tz_f)
+                        taper_z = np.sin(np.pi * u_t)
+                        k_z = 1.0 + (r_torso - 1.0) * taper_z
+                        z_smooth = z_spine + (z_smooth - z_spine) * k_z
+                    # Apply across central torso/chest/collarbone, tapering smoothly to 0 at shoulder pivots
+                    lat = np.abs(v[in_torso, 0]) / max(sh_x_src, 1e-6)
+                    cw = 1.0 - _smoothstep((lat - 0.60) / 0.40)
+                    out[in_torso, 1] = out[in_torso, 1] + cw * (y_smooth - out[in_torso, 1])
+                    out[in_torso, 2] = out[in_torso, 2] + cw * (z_smooth - out[in_torso, 2])
         # lateral offsets for legs: separate left/right anchors so asymmetric source legs land exactly on
         # the symmetric target leg joints (smooth blend across the centre line)
         dxl_vals = []; dxr_vals = []

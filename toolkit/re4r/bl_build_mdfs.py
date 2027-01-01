@@ -68,6 +68,7 @@ LIL_ANTI_PLASTIC_LOCKS = {
 }
 
 _FACE_RIM_OFF_TOKENS = ("face", "neck", "ear", "sclera", "eyewhite", "head", "mouth", "teeth", "tongue", "眉", "唇", "齿", "脸", "颈")
+_GLOW_EMISSIVE_TOKENS = ("halo", "光环", "光環", "光輪", "wings&halo", "emissive", "glow", "neon", "自发光")
 
 
 def is_face_rim_off_material(kind: str, material_name: str) -> bool:
@@ -76,6 +77,11 @@ def is_face_rim_off_material(kind: str, material_name: str) -> bool:
         return True
     low = (material_name or "").lower()
     return any(tok in low for tok in _FACE_RIM_OFF_TOKENS)
+
+
+def is_glow_emissive_material(material_name: str) -> bool:
+    low = (material_name or "").lower()
+    return any(tok in low for tok in _GLOW_EMISSIVE_TOKENS)
 
 
 def apply_lil_invariants(props: dict, kind: str, material_name: str, shadow_preset: dict,
@@ -100,6 +106,13 @@ def apply_lil_invariants(props: dict, kind: str, material_name: str, shadow_pres
         rim_val = LIL_RIM_FACE_OFF if is_face_rim_off_material(kind, material_name) else LIL_RIM_BODY_GRAY
         props["LIL_RimColor"].propValue = list(rim_val)
         applied["LIL_RimColor"] = list(rim_val)
+    if is_glow_emissive_material(material_name):
+        if "LIL_Light" in props:
+            props["LIL_Light"].propValue = [0.72, 1.15, 1.0, 1.0]
+            applied["LIL_Light"] = [0.72, 1.15, 1.0, 1.0]
+        if "LIL_RimColor" in props:
+            props["LIL_RimColor"].propValue = [1.0, 0.90, 0.62, 0.85]
+            applied["LIL_RimColor"] = [1.0, 0.90, 0.62, 0.85]
     return applied
 
 
