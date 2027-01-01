@@ -206,7 +206,8 @@ def extract_physics_plan(source, rig_result, template_info, target_hip_height, p
     # ribbons/tassels still form valid physics chains.
     _RIGID_ACCESSORY_TOKENS = (
         "帽子", "hat", "cap", "helmet", "crown", "tiara", "glasses", "眼鏡", "眼镜",
-        "horn", "角", "headband", "hairpin", "发卡", "发箍", "headphone", "耳机",
+        "horn", "角", "halo", "ハロー", "光环", "光環", "光輪", "wing", "翼", "羽", "翅",
+        "headband", "hairpin", "发卡", "发箍", "headphone", "耳机",
         "mask", "面具", "weapon", "武器", "shield", "盾",
     )
 
@@ -324,17 +325,31 @@ def extract_physics_plan(source, rig_result, template_info, target_hip_height, p
     raw_chains.sort(key=lambda c: ({"hair": 0, "skirt": 1, "cape": 2, "ornament": 3}[c["kind"]],
                                    c["sort_name"], len(c["path"])))
     # Enforce RE4R uint8 skinning & .chain.53 header budgets (<=255 weighted bones & <=255 chain groups per mesh):
-    # reserve headroom for ~58 body humanoid bones / 1 hair Head bone, keeping highest-mass chains first.
-    MAX_PHYS_BONES_BY_MESH = {"body": 175, "hair": 220}
+    # Stage 1: If a mesh exceeds its physics bone budget, uniformly decimate overly-deep chains (e.g. 10-node
+    # MMD skirt strips -> 5 nodes) BEFORE dropping any chains, so garment rings never split into animated vs
+    # frozen adjacent panels. Dropped intermediate bones fold cleanly to their kept parent bone in the chain.
+    # Stage 2: Only if still over budget after decimation, prune lowest-mass chains.
+    MAX_PHYS_BONES_BY_MESH = {"body": 185, "hair": 220}
     MAX_CHAINS_BY_MESH = {"body": 120, "hair": 120}
     for rc in raw_chains:
         rc["mass"] = float(sum(bone_mass[b] for b in rc["path"]))
     kept_raw_chains = []
     pruned_chain_count = 0
+    decimated_chains = 0
     for mesh_tag in ("hair", "body"):
         mc = [rc for rc in raw_chains if rc["mesh"] == mesh_tag]
         bone_budget = MAX_PHYS_BONES_BY_MESH[mesh_tag]
         chain_budget = MAX_CHAINS_BY_MESH[mesh_tag]
+        if sum(len(rc["path"]) for rc in mc) > bone_budget:
+            for max_len in (6, 5, 4, 3):
+                if sum(min(len(rc["path"]), max_len) for rc in mc) <= bone_budget or max_len == 3:
+                    for rc in mc:
+                        p = rc["path"]
+                        if len(p) > max_len:
+                            idxs = sorted({int(round(k * (len(p) - 1) / (max_len - 1))) for k in range(max_len)})
+                            rc["path"] = [p[j] for j in idxs]
+                            decimated_chains += 1
+                    break
         if sum(len(rc["path"]) for rc in mc) <= bone_budget and len(mc) <= chain_budget:
             kept_raw_chains.extend(mc)
             continue
@@ -350,9 +365,9 @@ def extract_physics_plan(source, rig_result, template_info, target_hip_height, p
         chosen.sort(key=lambda c: ({"hair": 0, "skirt": 1, "cape": 2, "ornament": 3}[c["kind"]],
                                    c["sort_name"], len(c["path"])))
         kept_raw_chains.extend(chosen)
-    if pruned_chain_count > 0:
-        print(f"[prepare] physics uint8 budget: pruned {pruned_chain_count} low-mass chains "
-              f"(kept {len(kept_raw_chains)}/{len(raw_chains)})", flush=True)
+    if decimated_chains > 0 or pruned_chain_count > 0:
+        print(f"[prepare] physics uint8 budget: decimated {decimated_chains} deep chains, "
+              f"pruned {pruned_chain_count} low-mass chains (kept {len(kept_raw_chains)}/{len(raw_chains)})", flush=True)
     raw_chains = kept_raw_chains
     counters = {"hair": 0, "skirt": 0, "cape": 0, "ornament": 0}
     prefix_by_kind = {"hair": "PH_20_hair", "skirt": "PH_00_skirt",
@@ -687,7 +702,7 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
             if sig in seen_tex_sig:
                 key_of[mi] = seen_tex_sig[sig]
                 continue
-            base_key = sanitize_key(Path(m["tex"]).stem) or sanitize_key(m["name"]) or f"Mat{mi}"
+            base_key = (sanitize_key(Path(m["tex"]).stem) or sanitize_key(m["name"]) or f"Mat{mi}")[:16]
             key = base_key
             if key in used_keys:
                 suffix = 2
@@ -730,6 +745,18 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
     groups = parts["groups"]
     face_mats_all = [mi for mi in groups["face"] if key_of.get(mi) is not None]
     primary_face = _select_primary_face(source, pos, face_mats_all)
+    # Include secondary face-skin splits (e.g. faceA + faceB sharing the same face texture) in normal smoothing
+    face_skin_mats = set()
+    if primary_face is not None:
+        face_skin_mats.add(primary_face)
+        pf_key = key_of.get(primary_face)
+        for mi in face_mats_all:
+            if mi == primary_face or key_of.get(mi) != pf_key:
+                continue
+            nm = (source.materials[mi].get("name") or "").lower()
+            if any(tok in nm for tok in _FACE_DETAIL_ONLY_TOKENS) and not ("face" in nm or "脸" in nm or "顔" in nm):
+                continue
+            face_skin_mats.add(mi)
     # anime face normal smoothing (generic: ellipsoidal face normals + smooth cylindrical neck normals)
     smooth_normals = normals.copy()
     face_stats = None
@@ -738,8 +765,11 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
     neck1_y = float(face_tpl_pos["Neck_1"][1]) if "Neck_1" in face_tpl_pos else head_y - 0.032
     neck0_y = float(face_tpl_pos["Neck_0"][1]) if "Neck_0" in face_tpl_pos else head_y - 0.054
     neck_top_y = 0.5 * (head_y + neck1_y)
-    if primary_face is not None:
-        fv = np.unique(source.faces[source.materials[primary_face]["start"]:source.materials[primary_face]["end"]])
+    if face_skin_mats:
+        fv = np.unique(np.concatenate([
+            source.faces[source.materials[mi]["start"]:source.materials[mi]["end"]].ravel()
+            for mi in sorted(face_skin_mats)
+        ]))
         fp = pos[fv]
         # compute face-head centre using vertices above the neck band so the chin isn't dragged down
         upper_mask = fp[:, 1] >= neck_top_y
@@ -767,6 +797,7 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
         smooth_normals[fv] = sm
         ang = np.degrees(np.arccos(np.clip((normals[fv] * sm).sum(1), -1, 1)))
         face_stats = dict(material=int(primary_face), name=source.materials[primary_face]["name"],
+                          smoothed_materials=[int(x) for x in sorted(face_skin_mats)],
                           blend=face_smooth_blend, center=fcenter.tolist(),
                           mean_deg=float(ang.mean()), max_deg=float(ang.max()), vertices=int(len(fv)))
 
@@ -813,7 +844,7 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
                 inv = np.full(len(source.v), -1, dtype=np.int64); inv[vids] = np.arange(k)
                 fl = inv[f].astype(np.int64)
                 P = pos[vids].astype(np.float32)
-                Nn = (smooth_normals if mi == primary_face else normals)[vids].astype(np.float32)
+                Nn = (smooth_normals if mi in face_skin_mats else normals)[vids].astype(np.float32)
                 UV = source.uv[vids].astype(np.float32)
                 use_skin_weights = (kind == "body")
                 if kind == "hair" and physics_plan and physics_cols:
@@ -950,7 +981,7 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
                            tex_rel=f"_Chainsaw/Character/ch/{prefix}/{prefix}_{key_of[mi]}.tex",
                            vertices=int(k), triangles=int(len(fl)), weighted_names=wnames,
                            bounds=[P.min(0).tolist(), P.max(0).tolist()],
-                           face_normals_smoothed=bool(mi == primary_face))
+                           face_normals_smoothed=bool(mi in face_skin_mats))
                 out["kinds"][kind]["materials"].append(sub_name)
                 out["kinds"][kind]["submeshes"].append(sub)
                 out_i += 1

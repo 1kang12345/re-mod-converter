@@ -239,6 +239,38 @@ test('PMX deep parser extracts bounds, weights, pose, materials, textures, and b
   assert.equal(raisedArms.pose.detected, 'unknown')
 })
 
+test('PMX parser handles bones with combined 0x0300 rotation+translation inherit flags', () => {
+  const buf = buildSyntheticPmx({ armDropY: -1.0 })
+  // Build a minimal PMX 2.0 with 1 bone having flags = 0x0100 | 0x0200 (0x0300 = single parent+rate record)
+  const parts = []
+  const push = (b) => parts.push(b)
+  const i32 = (v) => { const b = Buffer.alloc(4); b.writeInt32LE(v, 0); return b }
+  const f32 = (v) => { const b = Buffer.alloc(4); b.writeFloatLE(v, 0); return b }
+  const u16 = (v) => { const b = Buffer.alloc(2); b.writeUInt16LE(v, 0); return b }
+  const i16 = (v) => { const b = Buffer.alloc(2); b.writeInt16LE(v, 0); return b }
+  const u8 = (v) => Buffer.from([v])
+  push(Buffer.from('PMX ', 'ascii'))
+  push(f32(2.0)); push(u8(8)); push(Buffer.from([1, 0, 2, 2, 2, 2, 2, 2]))
+  push(buildPmxText('AppendTest')); push(buildPmxText('AppendTest')); push(buildPmxText('')); push(buildPmxText(''))
+  push(i32(0)) // 0 verts
+  push(i32(0)) // 0 faces
+  push(i32(0)) // 0 textures
+  push(i32(0)) // 0 materials
+  push(i32(2)) // 2 bones: bone 0 plain, bone 1 with 0x0300 (rot + trans inherit -> 1 record of 2+4=6 bytes!)
+  push(buildPmxText('頭')); push(buildPmxText('head'))
+  push(f32(0)); push(f32(16)); push(f32(0)); push(i16(-1)); push(i32(0)); push(u16(0x0002)); push(Buffer.alloc(12))
+  push(buildPmxText('ハロー')); push(buildPmxText('halo'))
+  push(f32(0)); push(f32(19)); push(f32(0)); push(i16(0)); push(i32(0)); push(u16(0x0302)); push(Buffer.alloc(12))
+  push(i16(0)); push(f32(1.0)) // single append record
+  push(i32(0)) // 0 morphs
+  const parsed = parsePmxBuffer(Buffer.concat(parts))
+  assert.equal(parsed.boneCount, 2)
+  assert.equal(parsed.bones[1].name, 'ハロー')
+  assert.equal(parsed.bones[1].isAppend, true)
+  assert.equal(classifySourceBone({ name: 'ハロー' }).category, 'accessory')
+  assert.equal(classifySourceBone({ name: 'ポニーテール1' }).category, 'hair')
+})
+
 test('WAV parser and audio classifier work without reading full payload', () => {
   const wav = parseWavHeader(buildSyntheticWav(48000, 1, 1.5))
   assert.equal(wav.valid, true)

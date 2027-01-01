@@ -66,7 +66,8 @@ def run_pipeline(source_pmx, target_char, master_zip, out_dir, name=None, versio
     source_pmx = str(Path(source_pmx).resolve()); master_zip = str(Path(master_zip).resolve())
     out = ensure_dir(out_dir); work = ensure_dir(out / "work"); reports = ensure_dir(out / "reports")
     logs = ensure_dir(out / "logs"); dist = ensure_dir(out / "dist"); compare = ensure_dir(out / "compare")
-    prefix = sanitize_key(Path(source_pmx).stem)
+    # Cap prefix length to 16 ASCII chars so nested Fluffy/RE4R texture paths stay safely under Windows MAX_PATH (260)
+    prefix = (sanitize_key(Path(source_pmx).stem) or "Char")[:16]
     tgt_l = normalize_target(str(target_char))
     slot = None  # resolved from target + extracted master slot directories below
     name = name or f"{prefix}_RE4R_{tgt_l.upper()}_v{version}"

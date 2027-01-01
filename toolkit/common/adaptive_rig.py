@@ -680,7 +680,8 @@ class RigResult:
 HAIR_TOKENS = ["hair", "hat", "cap", "helmet", "hood", "beret", "bonnet", "发", "髮", "髪", "帽", "头饰", "头花", "头冠"]
 FACE_TOKENS = ["face", "eye", "brow", "lash", "lip", "teeth", "tooth", "mouth", "tongue", "口腔", "眼", "眉", "睫", "唇", "牙", "齿", "舌", "脸", "顔", "鼻", "目"]
 _SWAP_ALT_TOKENS = ("+", "_bq", "bq", "blush", "alt", "dark", "yandere", "shadow", "黑脸", "脸红")
-_OVERLAY_DECAL_TOKENS = ("表情", "bq", "blush", "脸红", "黑脸", "decal", "overlay", "sweat", "汗", "泪", "heart", "star", "cheek", "sticker")
+_OVERLAY_DECAL_TOKENS = ("表情", "bq", "blush", "脸红", "黑脸", "decal", "overlay", "sweat", "汗", "泪", "tear", "emo mark", "emomark", "heart", "star", "cheek", "sticker")
+_EYE_OVERLAY_TOKENS = ("highlight", "高光", "gloss", "shine", "eyelight", "sparkle")
 
 
 def _name_matches(text, tokens):
@@ -708,16 +709,44 @@ def _swap_alt_penalty(m):
     return score
 
 
+def _sampled_uv_alpha_stats(source, mi):
+    """Sample RGBA alpha at the actual UV coordinates used by material ``mi``."""
+    m = source.materials[mi]
+    ta = m.get("texture_abs")
+    if not ta or not Path(ta).is_file():
+        return 0.0, 0.0
+    vids = source.material_vertices(mi)
+    if len(vids) == 0:
+        return 0.0, 0.0
+    from PIL import Image
+    with Image.open(ta) as im:
+        if im.mode not in ("RGBA", "LA", "PA") and not (im.mode == "P" and "transparency" in im.info):
+            return 0.0, 0.0
+        arr = np.asarray(im.convert("RGBA"))
+    H, W = arr.shape[:2]
+    u = np.clip((source.uv[vids, 0] % 1.0) * (W - 1), 0, W - 1).astype(int)
+    v = np.clip((source.uv[vids, 1] % 1.0) * (H - 1), 0, H - 1).astype(int)
+    a = arr[v, u, 3]
+    return float((a == 0).mean()), float((a < 250).mean())
+
+
 def _detect_auto_skip_materials(source, head_mats, tex):
-    """Identify MMD duplicate expression-swap meshes (Z-fighting copies) and transparent face decal overlays."""
+    """Identify hidden zero-alpha MMD variants, duplicate expression-swap meshes, and transparent head decals."""
     auto_skip = {}
     head_set = set(head_mats)
     model_h = float(source.v[:, 1].max() - source.v[:, 1].min()) if len(source.v) else 1.0
     tol = max(1e-4 * model_h, 1e-4)
 
+    # 0) Zero-alpha hidden-by-default MMD morph variants (e.g. dress-, hairF+, alt color swaps)
+    for mi, m in enumerate(source.materials):
+        if float(m.get("alpha", 1.0)) <= 0.01:
+            auto_skip[mi] = f"zero_alpha_hidden(alpha={float(m.get('alpha', 0.0)):.3f})"
+
     # 1) Coincident duplicate swap meshes (same vertex count + triangle count, identical positions)
     by_shape = {}
     for mi, m in enumerate(source.materials):
+        if mi in auto_skip:
+            continue
         n_tris = int(m["end"] - m["start"])
         if n_tris <= 0:
             continue
@@ -749,21 +778,32 @@ def _detect_auto_skip_materials(source, head_mats, tex):
                     cluster.append(mi_b)
                     checked.add(mi_b)
             if len(cluster) >= 2:
-                # Keep the material with lowest alt-swap penalty (tie-break: last/base material or lower alpha penalty)
+                # Keep the material with lowest alt-swap penalty (tie-break: lower index)
                 ranked = sorted(cluster, key=lambda mi: (_swap_alt_penalty(source.materials[mi]), mi))
                 keeper = ranked[0]
                 for dup_mi in ranked[1:]:
                     auto_skip[dup_mi] = f"coincident_duplicate_of:{source.materials[keeper]['name']}(mat_{keeper})"
 
-    # 2) Transparent head expression decal overlays (e.g. 表情 / BQ.png)
+    # 2) Transparent head expression decal overlays & opaque-incompatible eye-highlight quads
     for mi in head_mats:
         if mi in auto_skip:
             continue
         m = source.materials[mi]
         rec = tex[mi]
         nm = f"{m['name']} {m.get('tex') or ''}"
-        if rec.get("alpha_transparent_fraction", 0.0) >= 0.60 and _name_matches(nm, _OVERLAY_DECAL_TOKENS):
-            auto_skip[mi] = f"expression_decal_overlay(alpha_trans={rec['alpha_transparent_fraction']:.2f})"
+        vids = source.material_vertices(mi)
+        if _name_matches(nm, _OVERLAY_DECAL_TOKENS):
+            if rec.get("alpha_transparent_fraction", 0.0) >= 0.60 or len(vids) <= 32:
+                auto_skip[mi] = f"expression_decal_overlay(n={len(vids)},alpha_trans={rec['alpha_transparent_fraction']:.2f})"
+                continue
+            fz, ft = _sampled_uv_alpha_stats(source, mi)
+            if ft >= 0.60:
+                auto_skip[mi] = f"expression_decal_overlay(uv_alpha_trans={ft:.2f})"
+                continue
+        if _name_matches(m["name"], _EYE_OVERLAY_TOKENS) and rec.get("has_alpha"):
+            fz, ft = _sampled_uv_alpha_stats(source, mi)
+            if fz >= 0.50 or ft >= 0.80:
+                auto_skip[mi] = f"transparent_eye_overlay(uv_zero={fz:.2f},uv_trans={ft:.2f})"
     return auto_skip
 
 

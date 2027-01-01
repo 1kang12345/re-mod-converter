@@ -362,6 +362,30 @@ class TestUniversalHardening(unittest.TestCase):
         self.assertLess(res["probes"]["L"]["toe"][0][1], 0.0)
         self.assertEqual(res["measured_sides"], 1)  # R measured cleanly, L toe fell back safely
 
+    def test_auto_skip_zero_alpha_hidden_and_small_emo_decals(self):
+        from toolkit.common.adaptive_rig import _detect_auto_skip_materials
+        pts = np.array([[0.0, 1.5, 0.1], [0.1, 1.5, 0.1], [0.0, 1.6, 0.1]], dtype=np.float64)
+        v = np.vstack([pts, pts, pts])
+        faces = np.array([[0, 1, 2], [3, 4, 5], [6, 7, 8]], dtype=np.int64)
+        mats = [
+            {"name": "hairF+", "tex": "hairF.png", "alpha": 0.0, "start": 0, "end": 1},
+            {"name": "Emo mark-blush", "tex": "Ex_facenew.png", "alpha": 1.0, "start": 1, "end": 2},
+            {"name": "faceA", "tex": "Ex_facenew.png", "alpha": 1.0, "start": 2, "end": 3},
+        ]
+        tex = [
+            {"alpha_transparent_fraction": 0.0, "has_alpha": False},
+            {"alpha_transparent_fraction": 0.19, "has_alpha": True},
+            {"alpha_transparent_fraction": 0.19, "has_alpha": True},
+        ]
+        src = SimpleNamespace(
+            v=v, faces=faces, materials=mats, uv=np.zeros((len(v), 2)),
+            material_vertices=lambda mi: np.unique(faces[mats[mi]["start"]:mats[mi]["end"]]),
+        )
+        skipped = _detect_auto_skip_materials(src, [1, 2], tex)
+        self.assertIn(0, skipped)      # alpha=0 hidden variant skipped
+        self.assertIn(1, skipped)      # tiny Emo mark decal skipped
+        self.assertNotIn(2, skipped)   # base faceA kept
+
 
 if __name__ == "__main__":
     unittest.main()
