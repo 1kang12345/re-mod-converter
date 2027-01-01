@@ -8,19 +8,20 @@ __pycache__/
 
 # ---- 本地工作产物：不要提交游戏资源、模型、贴图或成品 MOD 包 ----
 re6-mod-assistant/sandbox/
-pipelines/re6/**/build/
-pipelines/re6/**/reports/
-pipelines/re6/**/work/
-pipelines/re6/**/readback/
-pipelines/re6/**/repack/
-pipelines/re6/**/package/
-pipelines/re6/**/dist/
-pipelines/re6/**/backup_before_RC1/
-pipelines/re6/**/compare/
-pipelines/re4r/meta/
-pipelines/re4r/work/
-pipelines/re4r/ref/
-pipelines/re4r/dist/
+examples/**/build/
+examples/**/reports/
+examples/**/work/
+examples/**/readback/
+examples/**/repack/
+examples/**/package/
+examples/**/dist/
+examples/**/backup_before_RC1/
+examples/**/backup_*/
+examples/**/compare/
+examples/**/meta/
+examples/**/ref/
+examples/**/original/
+examples/**/inspect/
 *.blend
 *.blend1
 *.dds
