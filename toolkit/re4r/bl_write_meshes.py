@@ -182,17 +182,11 @@ def main(prep_dir, out_root, slot=None):
         pm = rem["ParsedREMesh"](); pm.ParseREMesh(rm)
         tmpl_skel = copy.deepcopy(pm.skeleton)
         skeleton_before = len(tmpl_skel.boneList)
-        added_union = 0
         added_physics = {}
         if kind in ("body", "hair") and phys_bones:
-            if kind == "hair":
-                body_tmpl_path = meta["kinds"]["body"]["template_mesh"]
-                rm_b = rem["readREMesh"](body_tmpl_path, None)
-                pm_b = rem["ParsedREMesh"](); pm_b.ParseREMesh(rm_b)
-                _union_with_other_skeleton(tmpl_skel, pm_b.skeleton)
-                added_union = len(tmpl_skel.boneList) - skeleton_before
-            added_physics = _add_physics_bones(tmpl_skel, phys_bones)
-            report["physics"]["kinds"][kind] = dict(before=skeleton_before, unionAdded=added_union,
+            kind_phys = [pb for pb in phys_bones if pb.get("mesh", kind) == kind]
+            added_physics = _add_physics_bones(tmpl_skel, kind_phys)
+            report["physics"]["kinds"][kind] = dict(before=skeleton_before, unionAdded=0,
                                                     physicsAdded=len(added_physics),
                                                     after=len(tmpl_skel.boneList))
         tname_to_idx = {b.boneName: b.boneIndex for b in tmpl_skel.boneList}
@@ -259,15 +253,24 @@ def main(prep_dir, out_root, slot=None):
                                           maxWeightSlot=4, tangentPositiveRatio=pos_ratio,
                                           bounds=[P.min(0).tolist(), P.max(0).tolist()],
                                           faceNormalsSmoothed=bool(sp["face_normals_smoothed"]))
+        expected_local_bboxes = {}
         for nm in weighted_names:
             pbone = next(b for b in tmpl_skel.boneList if b.boneName == nm)
             bb = pbone.boundingBox or rem["AABB"]()
             bmin, bmax = bone_bboxes[nm]
             if not np.all(np.isfinite(bmin)):
-                bmin, bmax = np.zeros(3), np.zeros(3)
-            bb.min.x, bb.min.y, bb.min.z = [float(x) for x in bmin]
-            bb.max.x, bb.max.y, bb.max.z = [float(x) for x in bmax]
+                lmin, lmax = np.zeros(3), np.zeros(3)
+            else:
+                # RE Engine boneBoundingBox is bone-local (vertex_world - bone_world_pos), matching
+                # RE Mesh Editor's exporter. Storing world coords shifts Head AABB +1.37 m up and
+                # triggers frustum culling on cha000_10 (face) and cha000_20 (hair).
+                wpos = np.asarray(pbone.worldMatrix.matrix, dtype=np.float64).reshape(4, 4)[3, 0:3]
+                lmin = bmin - wpos
+                lmax = bmax - wpos
+            bb.min.x, bb.min.y, bb.min.z = [float(x) for x in lmin]
+            bb.max.x, bb.max.y, bb.max.z = [float(x) for x in lmax]
             pbone.boundingBox = bb
+            expected_local_bboxes[nm] = (lmin, lmax)
         pm.skeleton = tmpl_skel
         pm.materialNameList = list(info["materials"])
         pm.shadowMeshLinkedLODList = []
@@ -303,8 +306,28 @@ def main(prep_dir, out_root, slot=None):
             v_file_rb = 1.0 - uv_rb[:, 1]
             max_file_err = max(max_file_err, float(np.abs(v_file_rb - arr[sub_specs[out_i]["array_key"] + "_UV"][:, 1]).max()))
         assert max_err < 3e-3 and max_file_err < 3e-3, (kind, max_err, max_file_err)
+        # ---------------- skeleton & bone-local AABB regression checks
+        rb_bones = pm2.skeleton.boneList
+        rb_names = [b.boneName for b in rb_bones]
+        assert len(rb_names) == len(set(rb_names)), (kind, "duplicate bone names in written mesh")
+        rb_roots = [b.boneName for b in rb_bones if b.parentIndex == -1]
+        assert len(rb_roots) == 1, (kind, f"expected single skeleton root, got {rb_roots}")
+        max_bbox_err = 0.0
+        for nm, (exp_min, exp_max) in expected_local_bboxes.items():
+            rb_b = next(b for b in rb_bones if b.boneName == nm)
+            assert rb_b.boundingBox is not None, (kind, nm, "missing bone boundingBox")
+            got_min = np.array([rb_b.boundingBox.min.x, rb_b.boundingBox.min.y, rb_b.boundingBox.min.z])
+            got_max = np.array([rb_b.boundingBox.max.x, rb_b.boundingBox.max.y, rb_b.boundingBox.max.z])
+            max_bbox_err = max(max_bbox_err, float(np.max(np.abs(got_min - exp_min))),
+                               float(np.max(np.abs(got_max - exp_max))))
+            if nm == "Head":
+                head_cy = 0.5 * (got_min[1] + got_max[1])
+                assert abs(head_cy) < 0.6, (kind, f"Head bone bbox looks world-space (cy={head_cy:.3f})")
+        assert max_bbox_err < 1e-3, (kind, max_bbox_err)
         report["uv_convention"][kind] = dict(file_v_equals_pmx_v=True, max_internal_uv_err=max_err,
-                                              max_file_v_err=max_file_err, submeshes=len(subs2))
+                                              max_file_v_err=max_file_err, submeshes=len(subs2),
+                                              skeleton_roots=rb_roots, bone_count=len(rb_bones),
+                                              max_bone_bbox_err=max_bbox_err)
         report["meshes"][kind] = dict(file=str(outp), bytes=len(blob), sha256=hashlib.sha256(blob).hexdigest(),
                                       materialCount=len(info["materials"]),
                                       vertices=int(sum(x["vertices"] for x in mesh_stats.values())),

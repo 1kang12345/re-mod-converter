@@ -575,9 +575,24 @@ def build_body_colliders(target_hip_height: float):
     return scale_collider_template(BODY_COLLIDER_TEMPLATE, scale, MIN_COLLIDER_RADIUS)
 
 
-def build_hair_colliders(target_hip_height: float):
+def build_hair_colliders(target_hip_height: float, available_bones=None):
     scale = collider_scale_for_height(target_hip_height)
-    return scale_collider_template(HAIR_COLLIDER_TEMPLATE, scale, MIN_COLLIDER_RADIUS)
+    if available_bones is None:
+        return scale_collider_template(HAIR_COLLIDER_TEMPLATE, scale, MIN_COLLIDER_RADIUS)
+    avail = set(available_bones)
+    adapted = []
+    for c in HAIR_COLLIDER_TEMPLATE:
+        joint = c["joint"]
+        pair = c["pairJoint"]
+        if joint not in avail:
+            continue
+        if pair not in avail:
+            # e.g. cha000_20 hair skeleton has L_Hand/R_Hand but omits finger bones (L_MiddleF2/R_MiddleF2).
+            # Anchor the hand capsule cleanly on joint alone instead of polluting hair mesh with body bones.
+            sign = 1.0 if joint.startswith("L_") else (-1.0 if joint.startswith("R_") else 0.0)
+            c = dict(c, pairJoint=joint, pairPos=[c["pos"][0] + sign * 0.08, c["pos"][1], c["pos"][2]])
+        adapted.append(c)
+    return scale_collider_template(adapted, scale, MIN_COLLIDER_RADIUS)
 
 
 # --------------------------------------------------------------------------- physics presets

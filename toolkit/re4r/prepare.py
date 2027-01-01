@@ -366,8 +366,9 @@ def extract_physics_plan(source, rig_result, template_info, target_hip_height, p
 
     target_hip = float(target_hip_height)
     collision_scale = chain.collider_scale_for_height(target_hip)
+    hair_tpl_names = {b["name"] for b in template_info["templates"]["hair"]["bones"]}
     body_colliders = chain.build_body_colliders(target_hip)
-    hair_colliders = chain.build_hair_colliders(target_hip)
+    hair_colliders = chain.build_hair_colliders(target_hip, available_bones=hair_tpl_names)
     body_chains = [c for c in chains_meta if c["mesh"] == "body"]
     hair_chains = [c for c in chains_meta if c["mesh"] == "hair"]
 
@@ -386,15 +387,16 @@ def extract_physics_plan(source, rig_result, template_info, target_hip_height, p
     body_doc = chain.build_chain_document(body_chains, body_colliders, links=all_links) if body_chains else None
     hair_doc = chain.build_chain_document(hair_chains, hair_colliders, links=[]) if hair_chains else None
 
-    # skeleton parent map for validation (template union + new bones)
-    skel = _template_parent_map(template_info, ("body", "hair"))
-    for b in bones_meta:
-        skel[b["name"]] = b["parent"]
-    main_names = {b["name"] for k in ("body", "hair") for b in template_info["templates"][k]["bones"]}
+    # validate each chain file strictly against ITS OWN mesh skeleton (body vs hair) + its own physics bones
     validations = {}
-    for tag, doc, allowed_meshes in (("body", body_doc, ("body",)), ("hair", hair_doc, ("hair",))):
+    for tag, doc in (("body", body_doc), ("hair", hair_doc)):
         if doc is None:
             continue
+        skel = _template_parent_map(template_info, (tag,))
+        main_names = set(skel)
+        for b in bones_meta:
+            if b["mesh"] == tag:
+                skel[b["name"]] = b["parent"]
         rep = chain.resolve_chain_layout(doc, skel)
         # every root parent must be a legal main skeleton bone (not a physical/End bone)
         bad_roots = [g for g in rep["groups"]
@@ -601,7 +603,33 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
                 if float(W[np.ix_(vids, physics_cols)].sum(1).max()) > 1e-6:
                     use_skin_weights = True
             if use_skin_weights:
-                wid, ww = top4_rows(W, vids)
+                W_use = W
+                allowed_bones = {b["name"] for b in templates[kind]["bones"]}
+                if physics_plan:
+                    allowed_bones |= {b["name"] for b in physics_plan["bones"] if b["mesh"] == kind}
+                bad_cols = [c for c, nm in enumerate(name_list) if nm not in allowed_bones]
+                if bad_cols and float(W[np.ix_(vids, bad_cols)].sum()) > 0:
+                    # Fold cross-mesh physics bones (e.g. a hat-accessory vertex in body referencing a
+                    # PH_20_hair_* bone) back onto that chain's root_parent (Head) or Head fallback.
+                    phys_root = {}
+                    if physics_plan:
+                        for ch in physics_plan["chains"]:
+                            for bn in ch["bone_names"]:
+                                phys_root[bn] = ch["root_parent"]
+                    head_col = name_list.index("Head")
+                    name_to_col_local = {nm: c for c, nm in enumerate(name_list)}
+                    W_use = W.copy()
+                    for c in bad_cols:
+                        col_w = W_use[vids, c]
+                        if not np.any(col_w > 0):
+                            continue
+                        fb_name = phys_root.get(name_list[c], "Head")
+                        fb_col = name_to_col_local.get(fb_name, head_col)
+                        if name_list[fb_col] not in allowed_bones:
+                            fb_col = head_col
+                        W_use[vids, fb_col] += col_w
+                        W_use[vids, c] = 0.0
+                wid, ww = top4_rows(W_use, vids)
                 used_cols = sorted(set(int(x) for x in wid[ww > 0].ravel()))
                 colmap = np.zeros(len(name_list), dtype=np.int32)
                 for j, c in enumerate(used_cols):

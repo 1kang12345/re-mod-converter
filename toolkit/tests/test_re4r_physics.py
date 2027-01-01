@@ -195,6 +195,20 @@ class TestColliderScaling(unittest.TestCase):
         self.assertTrue(all(c["radius"] >= max(0.035, c["radius"] - 1e-12) for c in cols))
         self.assertTrue(any(abs(c["radius"] - 0.035) < 1e-9 for c in cols))
 
+    def test_hair_colliders_adapt_missing_finger_bones_for_single_root_hair_skeleton(self):
+        # Hair template skeletons (e.g. cha000_20) have L_Hand/R_Hand but omit L_MiddleF2/R_MiddleF2.
+        hair_bones = {"Hip", "Spine_0", "Spine_1", "Spine_2", "Neck_0", "Neck_1", "Head",
+                      "L_Shoulder", "L_UpperArm", "L_Forearm", "L_Hand",
+                      "R_Shoulder", "R_UpperArm", "R_Forearm", "R_Hand",
+                      "L_Thigh", "L_Shin", "R_Thigh", "R_Shin"}
+        cols = C.build_hair_colliders(1.0, available_bones=hair_bones)
+        self.assertEqual(len(cols), 24)
+        for c in cols:
+            self.assertIn(c["joint"], hair_bones)
+            self.assertIn(c["pairJoint"], hair_bones)
+            self.assertEqual(c["jointNameHash"], C.hash_wide(c["joint"]))
+            self.assertEqual(c["pairJointNameHash"], C.hash_wide(c["pairJoint"]))
+
 
 class TestLinkPlanning(unittest.TestCase):
     def test_closed_ring_generation(self):
