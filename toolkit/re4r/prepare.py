@@ -15,6 +15,8 @@ from ..common.adaptive_rig import texture_for_material
 from ..common.io_utils import ensure_dir, read_json, write_json
 from ..common.source import canonical_role
 from . import chain_gen as chain
+from .cutscene_guard import compute_foot_sole_probes
+from .guard_bones import plan_guard_bones
 from .slots import chain_canonical, normalize_slot
 
 FINGER_NAME = {"thumb": "Thumb", "index": "Index", "middle": "Middle", "ring": "Ring", "little": "Pinky"}
@@ -477,7 +479,8 @@ def _detect_source_eye_bones(source):
 
 
 def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, strategies,
-                 bg_overrides=None, face_smooth_blend=0.80, model_name=None, physics="auto", slot="cha0"):
+                 bg_overrides=None, face_smooth_blend=0.80, model_name=None, physics="auto", slot="cha0",
+                 guard_bones="auto"):
     prep = ensure_dir(Path(prep_dir).resolve())
     slot = normalize_slot(slot)
     tex_png = ensure_dir(prep / "tex_png")
@@ -782,6 +785,19 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
     write_json(prep / "uv_regression.json", uv_regression)
     out["weights"] = dict(target_bone_names=name_list, source_bones_mapped=len(bone_to_name),
                           weighted_source_bones=len(weighted_bones))
+    # ---- closed-form 44 zero-weight guard-bone plan (protects proportions against cutscene overwrites)
+    if guard_bones in ("auto", "on"):
+        gplan = plan_guard_bones(body_tpl["bones"], target_world_positions=None, coincident_neck=False)
+        out["guard_bones"] = gplan
+        if gplan["enabled"]:
+            print(f"[prepare] guard bones: planned={gplan['planned_count']}/{gplan['spec_total']} "
+                  f"(skipped={gplan['skipped_count']})", flush=True)
+    elif guard_bones == "off":
+        out["guard_bones"] = dict(enabled=False, planned_count=0, entries=[])
+    else:
+        raise ValueError(f"unknown guard_bones mode {guard_bones!r}")
+    # ---- automatic 8-point foot sole probes for Cutscene_Feet.lua (measured from converted mesh)
+    out["foot_sole_probes"] = compute_foot_sole_probes(pos, W, name_list, body_tpl["bones"])
     if physics_plan is not None:
         slim = {k: v for k, v in physics_plan.items() if k not in ("source_bone_to_name", "skipped_bone_to_name")}
         out["physics"] = slim

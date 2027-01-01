@@ -544,6 +544,17 @@ HAIR_COLLIDER_TEMPLATE = [
 ]
 
 
+# 6-capsule minimal leg/hip collider core shared across Chaos / Repi (filter=-1).
+MINIMAL_BODY_COLLIDER_TEMPLATE = [
+    dict(joint="L_Shin", pairJoint="L_Foot", shape=2, radius=0.05, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
+    dict(joint="L_Thigh", pairJoint="L_Shin", shape=2, radius=0.07, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
+    dict(joint="Spine_0", pairJoint="L_Thigh", shape=2, radius=0.045, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
+    dict(joint="R_Shin", pairJoint="R_Foot", shape=2, radius=0.05, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
+    dict(joint="R_Thigh", pairJoint="R_Shin", shape=2, radius=0.07, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
+    dict(joint="Spine_0", pairJoint="R_Thigh", shape=2, radius=0.045, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
+]
+
+
 def collider_scale_for_height(target_hip_height: float) -> float:
     if target_hip_height <= 0:
         raise ValueError("target_hip_height must be positive")
@@ -570,9 +581,21 @@ def scale_collider_template(template, scale: float, min_radius: float = MIN_COLL
     return out
 
 
-def build_body_colliders(target_hip_height: float):
+def build_body_colliders(target_hip_height: float, tier: str = "layered"):
+    """Build height-scaled body collision capsules.
+
+    ``tier="layered"`` (default) uses Tinsley's 18-capsule layered cage (filter 4 inner +
+    filter 8 outer skirt/drape). ``tier="minimal"`` uses the 6-capsule leg/hip core shared
+    across Chaos/Repi when no layered linked garments are present.
+    """
     scale = collider_scale_for_height(target_hip_height)
-    return scale_collider_template(BODY_COLLIDER_TEMPLATE, scale, MIN_COLLIDER_RADIUS)
+    if tier == "layered":
+        tpl = BODY_COLLIDER_TEMPLATE
+    elif tier == "minimal":
+        tpl = MINIMAL_BODY_COLLIDER_TEMPLATE
+    else:
+        raise ValueError(f"unknown body collider tier {tier!r}")
+    return scale_collider_template(tpl, scale, MIN_COLLIDER_RADIUS)
 
 
 def build_hair_colliders(target_hip_height: float, available_bones=None):
@@ -655,6 +678,42 @@ PRESETS = {
         nodePattern=dict(nodeCount=3, angleLimitRad=[0.0873, 0.1396, 0.2094],
                          collisionRadius=[0.0, 0.0, 0.0]),
     ),
+    # Verified Ryouka T0 default lean template (61% of chains across Repi / Shinano / Chaos)
+    "default_lean": dict(
+        kind="ornament", mesh="body", windCoef=1.0, collisionFilterFlags=-1, collisionShape=SHAPE_SPHERE,
+        settings=_setting(-7.0, 0.2, 0.2, 0.01, 2.0, 2.0, 2.0, 0.01),
+        nodePattern=dict(nodeCount=4, angleLimitRad=[0.2618, 0.3491, 0.4363, 0.5236],
+                         collisionRadius=[0.01, 0.01, 0.01, 0.01]),
+    ),
+    # Chaos calm-wind variant (windCoef=0, envWind=0) — eliminates wind blow-ups
+    "default_calm": dict(
+        kind="ornament", mesh="body", windCoef=0.0, collisionFilterFlags=-1, collisionShape=SHAPE_SPHERE,
+        settings=_setting(-7.0, 0.2, 0.2, 0.01, 2.0, 2.0, 2.0, 0.0),
+        nodePattern=dict(nodeCount=4, angleLimitRad=[0.2618, 0.3491, 0.4363, 0.5236],
+                         collisionRadius=[0.01, 0.01, 0.01, 0.01]),
+    ),
+    # Chaos / Repi slow-sweep wing override (45..75 deg, low damping)
+    "wing": dict(
+        kind="wing", mesh="body", windCoef=0.0, collisionFilterFlags=-1, collisionShape=SHAPE_SPHERE,
+        settings=_setting(-6.0, 0.12, 0.10, 0.004, 3.0, 3.0, 2.0, 0.0, second_damping=0.03),
+        nodePattern=dict(nodeCount=4, angleLimitRad=[0.7854, 0.9599, 1.1345, 1.3090],
+                         collisionRadius=[0.01, 0.01, 0.01, 0.01]),
+    ),
+    # Tinsley / Shinano / Chaos identical chest preset
+    "chest": dict(
+        kind="chest", mesh="body", windCoef=0.0, collisionFilterFlags=-1, collisionShape=SHAPE_SPHERE,
+        settings=_setting(-4.0, 0.398413, 0.2, 0.05, 0.0, 0.0, 0.0, 0.0),
+        nodePattern=dict(nodeCount=2, angleLimitRad=[0.2618, 0.5236],
+                         collisionRadius=[0.01, 0.01]),
+    ),
+    # Tinsley long hanging drape (filter 8 outer cage, graded gravityCoef 0.2857 -> 1.0, wind=0)
+    "drape": dict(
+        kind="cape", mesh="body", windCoef=0.0, collisionFilterFlags=8, collisionShape=SHAPE_SPHERE,
+        settings=_setting(-2.24, 0.167, 0.10521, 0.018, 4.8, 4.8, 4.8, 0.0),
+        nodePattern=dict(nodeCount=6, angleLimitRad=[0.1745, 0.2583, 0.3421, 0.4258, 0.5096, 0.5934],
+                         collisionRadius=[0.0, 0.014, 0.019, 0.028, 0.034, 0.037],
+                         gravityCoef=[0.2857, 0.2857, 0.2857, 0.5536, 0.8616, 1.0]),
+    ),
 }
 
 LINK_DEFAULTS = {
@@ -732,7 +791,7 @@ def kind_for_preset(preset: str) -> str:
     return PRESETS[preset]["kind"]
 
 
-def _make_node(pattern_angle, pattern_radius, direction, preset: dict):
+def _make_node(pattern_angle, pattern_radius, direction, preset: dict, gravity_coef: float = 1.0):
     return dict(
         angleDir=quat_from_x_to(direction),
         angleLimitRad=float(pattern_angle), angleLimitDistance=0.0,
@@ -744,7 +803,7 @@ def _make_node(pattern_angle, pattern_radius, direction, preset: dict):
         windCoef=float(preset.get("windCoef", 0.0)),
         angleMode=ANGLE_LIMIT_CONE, collisionShape=int(preset["collisionShape"]),
         attachType=0, rotationType=0, jiggleDataOffset=0,
-        gravityCoef=1.0, padding=0,
+        gravityCoef=float(gravity_coef), padding=0,
     )
 
 
@@ -791,7 +850,12 @@ def plan_links(chains, kind="skirt", root_gap_threshold=0.45, coverage_deg=300.0
     max_gap_idx = max(range(n), key=lambda i: gaps[i])
     coverage = 2 * math.pi - gaps[max_gap_idx]
     if closed is None:
-        closed = (n >= 3 and math.degrees(coverage) >= coverage_deg)
+        # Front-open coats/capes use an open-row link path (N-1 edges) so panels never stitch across
+        # the front opening; skirts close into a ring when >=3 panels span >= coverage_deg.
+        if kind == "cape":
+            closed = False
+        else:
+            closed = (n >= 3 and math.degrees(coverage) >= coverage_deg)
     # rotate the open-row ordering so it starts just after the largest gap
     if not closed:
         ordered = [ordered[(max_gap_idx + 1 + k) % n] for k in range(n)]
@@ -853,8 +917,13 @@ def build_chain_document(chains, colliders, links=None):
         pts = [list(map(float, p)) for p in c["bones"]] + [list(map(float, c["end_pos"]))]
         n = len(pts)
         angles, radii = sample_pattern(preset["nodePattern"], n)
+        g_pat = preset["nodePattern"].get("gravityCoef")
+        if g_pat:
+            g_coefs, _ = sample_pattern({"angleLimitRad": g_pat, "collisionRadius": g_pat}, n)
+        else:
+            g_coefs = [1.0] * n
         dirs = _directions_for_chain(pts)
-        nodes = [_make_node(angles[j], radii[j], dirs[j], preset) for j in range(n)]
+        nodes = [_make_node(angles[j], radii[j], dirs[j], preset, gravity_coef=g_coefs[j]) for j in range(n)]
         g = dict(
             index=ci, termOffset=0, nodeOffset=0, settingID=sid, nodeCount=n,
             rotationOrder=0, autoBlendCheckNodeNo=0, windID=0,

@@ -61,7 +61,7 @@ def run_pipeline(source_pmx, target_char, master_zip, out_dir, name=None, versio
                  strategy="fit_target", translucent="", reuse_export=False, reuse_templates=False,
                  skip_render=False, samples=32, shots=None, installed_ini=None, do_assistant=True,
                  author="Universal toolkit", render_only=False, physics="auto",
-                 liltoon_shadow="pink", cutscene_guard=False, head_scale="auto"):
+                 liltoon_shadow="pink", cutscene_guard=False, head_scale="auto", guard_bones="auto"):
     t0 = time.time()
     source_pmx = str(Path(source_pmx).resolve()); master_zip = str(Path(master_zip).resolve())
     out = ensure_dir(out_dir); work = ensure_dir(out / "work"); reports = ensure_dir(out / "reports")
@@ -143,11 +143,15 @@ def run_pipeline(source_pmx, target_char, master_zip, out_dir, name=None, versio
             shutil.rmtree(prep)
         prep.mkdir(parents=True)
         meta = prepare_re4r(prep, src, res, parts, template_info, prefix, strategies,
-                            model_name=src.meta.get("name"), physics=physics, slot=slot)
+                            model_name=src.meta.get("name"), physics=physics, slot=slot,
+                            guard_bones=guard_bones)
         log["prepare"] = dict(textures=len(meta["textures"]), uv_regression=meta["uv_regression"],
                               face_normal_smoothing=meta["face_normal_smoothing"],
                               groups={k: len(meta["kinds"][k]["submeshes"]) for k in meta["kinds"]},
                               material_names={k: meta["kinds"][k]["materials"] for k in meta["kinds"]},
+                              guard_bones=dict(enabled=bool((meta.get("guard_bones") or {}).get("enabled")),
+                                               planned=int((meta.get("guard_bones") or {}).get("planned_count", 0))),
+                              foot_sole_probes=meta.get("foot_sole_probes"),
                               physics=meta.get("physics", {}).get("counts"),
                               physics_scale=meta.get("physics", {}).get("collision_scale"))
         if meta.get("physics", {}).get("enabled"):
@@ -266,6 +270,8 @@ def main(argv=None):
                     help="RE4R: bundle optional Cutscene Guard addon (Cutscene_Neck / Cutscene_Feet Lua)")
     ap.add_argument("--head-scale", default="auto",
                     help="RE4R: isotropic head scale multiplier ('auto', 'none', or float in [0.65, 1.35])")
+    ap.add_argument("--guard-bones", choices=["auto", "on", "off"], default="auto",
+                    help="RE4R: insert closed-form 44 zero-weight guard bones into body mesh (default auto)")
     args = ap.parse_args(argv)
     log = run_pipeline(args.source, args.target, args.master, args.out, name=args.name, version=args.version,
                        strategy=args.proportion, translucent=args.translucent, reuse_export=args.reuse_export,
@@ -274,7 +280,7 @@ def main(argv=None):
                        installed_ini=args.installed_ini, do_assistant=not args.no_assistant,
                        render_only=args.render_only, physics=args.physics,
                        liltoon_shadow=args.liltoon_shadow, cutscene_guard=args.cutscene_guard,
-                       head_scale=args.head_scale)
+                       head_scale=args.head_scale, guard_bones=args.guard_bones)
     print(json.dumps({"zip": log.get("zip"), "sha256": log.get("zip_sha256")}, ensure_ascii=False))
 
 

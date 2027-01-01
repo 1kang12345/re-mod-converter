@@ -251,10 +251,14 @@ def stage_package(prep_dir, master_root, pkg_root, name, addon_name=None, versio
             shutil.rmtree(guard_dir)
         scale = float(physics_meta.get("collision_scale", 1.0)) if physics_on else 1.0
         ginfo = write_cutscene_guard_addon(guard_dir, name, version, author, preview_bytes,
-                                           physics_plan=physics_meta, height_scale=scale)
+                                           physics_plan=physics_meta, height_scale=scale,
+                                           sole_probes=meta.get("foot_sole_probes"),
+                                           lock_per_cutscene=True)
         for rel in ginfo["files"]:
             add_file("guard", guard_dir, Path(rel))
-        manifest["cutscene_guard"] = dict(component=guard_name, files=ginfo["files"])
+        manifest["cutscene_guard"] = dict(component=guard_name, files=ginfo["files"],
+                                          has_measured_probes=ginfo.get("has_measured_probes", False),
+                                          lock_per_cutscene=ginfo.get("lock_per_cutscene", True))
     # validation: master-character leftovers & unresolved texture refs
     comp_dirs = [("main", main_dir), ("addon", addon_dir)]
     if guard_dir is not None:

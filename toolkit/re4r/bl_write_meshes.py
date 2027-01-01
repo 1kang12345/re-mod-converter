@@ -25,6 +25,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1]))
 from bl_common import load_re_mesh_editor
+from toolkit.re4r.guard_bones import apply_guard_bones
 from toolkit.re4r.slots import KIND_SUB, normalize_slot
 
 MESH_VER = 221108797
@@ -172,8 +173,10 @@ def main(prep_dir, out_root, slot=None):
     kind_dirs = {k: f"{sb}_{sub}" for k, sub in KIND_SUB.items()}
     arr = np.load(prep / "arrays.npz")
     report = {"meshes": {}, "uv_convention": {}, "max_vertex_count": 0,
+              "guard_bones": {"enabled": bool((meta.get("guard_bones") or {}).get("enabled"))},
               "physics": {"enabled": bool(meta.get("physics", {}).get("enabled")),
                           "newBones": 0, "kinds": {}}}
+    guard_plan = meta.get("guard_bones") or {}
     phys_meta = meta.get("physics") or {}
     phys_bones = phys_meta.get("bones", []) if phys_meta.get("enabled") else []
     for kind in ("body", "face", "hair"):
@@ -182,11 +185,19 @@ def main(prep_dir, out_root, slot=None):
         pm = rem["ParsedREMesh"](); pm.ParseREMesh(rm)
         tmpl_skel = copy.deepcopy(pm.skeleton)
         skeleton_before = len(tmpl_skel.boneList)
+        guard_stats = None
+        if kind == "body" and guard_plan.get("enabled"):
+            guard_stats = apply_guard_bones(tmpl_skel, guard_plan)
+            report["guard_bones"]["body"] = guard_stats
+            print(f"[meshes] body guard bones: applied={guard_stats['applied']} "
+                  f"(inserted={guard_stats['inserted']}, updated={guard_stats['updated']}, "
+                  f"max_pos_err={guard_stats['max_child_pos_err']:.2e})", flush=True)
         added_physics = {}
         if kind in ("body", "hair") and phys_bones:
             kind_phys = [pb for pb in phys_bones if pb.get("mesh", kind) == kind]
             added_physics = _add_physics_bones(tmpl_skel, kind_phys)
             report["physics"]["kinds"][kind] = dict(before=skeleton_before, unionAdded=0,
+                                                    guardsAdded=(guard_stats["inserted"] if guard_stats else 0),
                                                     physicsAdded=len(added_physics),
                                                     after=len(tmpl_skel.boneList))
         tname_to_idx = {b.boneName: b.boneIndex for b in tmpl_skel.boneList}
@@ -324,6 +335,22 @@ def main(prep_dir, out_root, slot=None):
                 head_cy = 0.5 * (got_min[1] + got_max[1])
                 assert abs(head_cy) < 0.6, (kind, f"Head bone bbox looks world-space (cy={head_cy:.3f})")
         assert max_bbox_err < 1e-3, (kind, max_bbox_err)
+        # ---------------- guard-bone readback invariants (0-weight, identity rot, native child local_t)
+        if kind == "body" and guard_plan.get("enabled"):
+            rb_by_name = {b.boneName: b for b in rb_bones}
+            rb_weighted = set(pm2.skeleton.weightedBones or [])
+            for ent in guard_plan.get("entries", []):
+                gname = ent["guard"]
+                cname = ent["child"]
+                if gname not in rb_by_name or cname not in rb_by_name:
+                    continue
+                assert gname not in rb_weighted, (kind, gname, "guard bone must remain 0-weight")
+                gb_l = np.asarray(rb_by_name[gname].localMatrix.matrix, dtype=np.float64).reshape(4, 4)
+                cb_l = np.asarray(rb_by_name[cname].localMatrix.matrix, dtype=np.float64).reshape(4, 4)
+                assert float(np.max(np.abs(gb_l[0:3, 0:3] - np.eye(3)))) < 1e-3, (kind, gname, "guard rot not identity")
+                assert float(np.linalg.norm(cb_l[3, 0:3] - np.asarray(ent["native_local_t"], dtype=np.float64))) < 1e-3, (
+                    kind, cname, "guarded child local_t drifted from native"
+                )
         report["uv_convention"][kind] = dict(file_v_equals_pmx_v=True, max_internal_uv_err=max_err,
                                               max_file_v_err=max_file_err, submeshes=len(subs2),
                                               skeleton_roots=rb_roots, bone_count=len(rb_bones),

@@ -38,7 +38,8 @@ def sha_file(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 
-# Timeless Nascence's anti-dirty pale-pink LIL shadow triple (see Ryouka study REPORT §5.3).
+# Timeless Nascence / Repi / Shinano / Chaos verified anti-dirty LIL shadow palette & anti-plastic locks
+# (1,619/1,619 LIL/LIL2 instances share identical shadow triple, MatCap=0, Backlight=0, and 2-state RimColor).
 LIL_SHADOW_PRESETS = {
     "pink": {
         "LIL_ShadowColor": [1.0, 0.9104, 0.9189, 1.0],
@@ -52,8 +53,58 @@ LIL_SHADOW_PRESETS = {
     },
 }
 
+LIL_RIM_FACE_OFF = [0.0, 0.0, 0.0, 0.0]
+LIL_RIM_BODY_GRAY = [0.5849, 0.5849, 0.5849, 0.6]
 
-def make_mdf(template_path, template_material_index, specs, out_path, forbidden_tokens, shadow_preset=None):
+LIL_ANTI_PLASTIC_LOCKS = {
+    "LIL_MatCapColor": [0.0, 0.0, 0.0, 0.0],
+    "LIL_BacklightColor": [0.0, 0.0, 0.0, 0.0],
+    # lilToon2 optional scalar locks (applied only when present in template mmtr)
+    "LIL_ApplySpecular": [0.0],
+    "LIL_ApplyReflection": [0.0],
+    "LIL_Metallic": [0.0],
+    "LIL_Smoothness": [0.0],
+    "LIL_MatCapMainStrength": [0.0],
+}
+
+_FACE_RIM_OFF_TOKENS = ("face", "neck", "ear", "sclera", "eyewhite", "head", "mouth", "teeth", "tongue", "眉", "唇", "齿", "脸", "颈")
+
+
+def is_face_rim_off_material(kind: str, material_name: str) -> bool:
+    """Ryouka 2-state RimColor rule: face/neck/ear/sclera = 0 (clean face), body/hair/cloth = gray."""
+    if kind == "face":
+        return True
+    low = (material_name or "").lower()
+    return any(tok in low for tok in _FACE_RIM_OFF_TOKENS)
+
+
+def apply_lil_invariants(props: dict, kind: str, material_name: str, shadow_preset: dict,
+                         rim_mode: str = "two_state") -> dict:
+    """Apply verified Ryouka LILTOON invariants to a material property dict in-place.
+
+    Returns a compact summary of applied overrides.
+    """
+    applied = {}
+    for pname, vals in shadow_preset.items():
+        if pname in props:
+            props[pname].propValue = list(vals)
+            applied[pname] = list(vals)
+        else:
+            raise RuntimeError(f"LIL shadow property {pname} missing in template material")
+    for pname, vals in LIL_ANTI_PLASTIC_LOCKS.items():
+        if pname in props:
+            cur = props[pname].propValue
+            props[pname].propValue = list(vals) if isinstance(cur, (list, tuple)) else float(vals[0])
+            applied[pname] = list(vals)
+    if rim_mode == "two_state" and "LIL_RimColor" in props:
+        rim_val = LIL_RIM_FACE_OFF if is_face_rim_off_material(kind, material_name) else LIL_RIM_BODY_GRAY
+        props["LIL_RimColor"].propValue = list(rim_val)
+        applied["LIL_RimColor"] = list(rim_val)
+    return applied
+
+
+def make_mdf(template_path, template_material_index, specs, out_path, forbidden_tokens,
+             shadow_preset=None, kind="body", rim_mode="two_state"):
     tmpl = readMDF(str(template_path))
     base_mat = tmpl.materialList[template_material_index]
     out = MDFFile()
@@ -66,11 +117,8 @@ def make_mdf(template_path, template_material_index, specs, out_path, forbidden_
         tx = spec["tex_rel"]
         if shadow_preset:
             props = m.getPropertyDict()
-            for pname, vals in shadow_preset.items():
-                if pname in props:
-                    props[pname].propValue = list(vals)
-                else:
-                    raise RuntimeError(f"LIL shadow property {pname} missing in template material")
+            apply_lil_invariants(props, kind=kind, material_name=spec["name"],
+                                 shadow_preset=shadow_preset, rim_mode=rim_mode)
         found_base = False
         for t in m.textureList:
             if t.textureType == "BaseDielectricMap":
@@ -136,7 +184,8 @@ def main(prep_dir, master_main, master_addon, out_dir, template_info_json, lilto
             specs = [dict(name=sp["name"], tex_rel=sp["tex_rel"]) for sp in templates[kind]["submeshes"]]
             outp = out_dir / f"{mode}_{kind}.mdf2.32"
             make_mdf(root / template_rels[kind], idx_by_kind[kind], specs, outp, forbidden,
-                     shadow_preset=shadow_preset if mode == "lil" else None)
+                     shadow_preset=shadow_preset if mode == "lil" else None,
+                     kind=kind, rim_mode="two_state")
             report["mdfs"].append(dict(mode=mode, kind=kind, template=str(root / template_rels[kind]),
                                        templateMaterialIndex=idx_by_kind[kind], materials=len(specs),
                                        output=str(outp), bytes=outp.stat().st_size, sha256=sha_file(outp)))
