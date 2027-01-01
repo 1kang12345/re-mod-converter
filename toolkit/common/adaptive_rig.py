@@ -608,18 +608,20 @@ class AdaptiveRig:
         q_head = v * s_head + head_translation
         pos += head_mass[:, None] * (q_head - base)
         head_anchor_error = float(np.linalg.norm((src_anchor * s_head + head_translation) - tgt_anchor))
-        # ---- automatic shoulder transition for blended cloth (weights only, no material names)
+        # ---- automatic shoulder transition for spine-draped cloth ONLY (never clavicle/deltoid skin!)
         shoulder = dict(vertices=0, max_shift=0.0, radius=0.0)
         if self.shoulder_blend:
-            torso_mass = 1.0 - np.clip(upper_mass + lower_mass + hand_mass, 0.0, 1.0)
+            clav_mass = (self.masses.get("l_clavicle", np.zeros(len(v)))
+                         + self.masses.get("r_clavicle", np.zeros(len(v))))
+            torso_mass = np.clip(1.0 - np.clip(upper_mass + lower_mass + hand_mass + clav_mass, 0.0, 1.0), 0.0, 1.0)
             for side in ("l", "r"):
                 a, b = L[f"{side}_humerus"], L[f"{side}_forearm"]
                 A, B = T[f"{side}_humerus"], T[f"{side}_forearm"]
                 m_up = self.masses.get(f"{side}_humerus", np.zeros(len(v)))
                 r_sh = 1.3 * float(np.linalg.norm(a - L["neck"]))
                 near = np.linalg.norm(v - a, axis=1)
-                mask = ((m_up > 0.05) & (lower_mass + hand_mass < 1e-6) & (torso_mass > 0.05)
-                        & (near < r_sh) & (v[:, 0] * a[0] > 0))
+                mask = ((m_up > 0.05) & (lower_mass + hand_mass < 1e-6) & (torso_mass > 0.15)
+                        & (clav_mass < 0.05) & (near < r_sh) & (v[:, 0] * a[0] > 0))
                 ix = np.where(mask)[0]
                 if len(ix) == 0:
                     continue
@@ -627,7 +629,9 @@ class AdaptiveRig:
                 U_hat = (B - A) / np.linalg.norm(B - A)
                 back = rotation_between(U_hat, u_hat)
                 t = ((v[ix] - a) @ u_hat) / np.linalg.norm(b - a)
-                amount = ((1.0 - _smoothstep((near[ix] / r_sh - 0.4) / 0.6))
+                # Smooth blend envelope vanishes at both m_up=0 and torso_mass=0 so there is zero step/ridge
+                w_env = np.clip(4.0 * m_up[ix] * torso_mass[ix], 0.0, 1.0)
+                amount = (w_env * (1.0 - _smoothstep((near[ix] / r_sh - 0.4) / 0.6))
                           * _smoothstep((np.abs(v[ix, 0]) / max(abs(a[0]), 1e-6) - 0.3) / 0.6))
                 delta = np.linalg.norm(B - A) - s * np.linalg.norm(b - a)
                 relaxed = A + (v[ix] - a) * s + np.maximum(t - 0.22, 0)[:, None] * delta * u_hat
@@ -636,6 +640,8 @@ class AdaptiveRig:
                 rest = relaxed - A
                 fit = A + np.linalg.solve(mix, rest[..., None])[..., 0]
                 shift = amount[:, None] * (fit - pos[ix])
+                # Never extrude shoulder vertices upward into spiky peaks above their smooth base position
+                shift[:, 1] = np.minimum(shift[:, 1], 0.0)
                 pos[ix] += shift
                 shoulder["vertices"] += int((amount > 1e-4).sum())
                 shoulder["max_shift"] = max(shoulder["max_shift"], float(np.linalg.norm(shift, axis=1).max()))

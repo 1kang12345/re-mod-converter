@@ -898,9 +898,20 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
                                             wid_l[vi, slot_i] = r_col; ww_l[vi, slot_i] = float(re_)
                         # 2) Smooth neck bend below jawline on primary face mesh (Head -> Neck_1 -> Neck_0 [-> Spine_2])
                         if has_neck_bones and (mi == primary_face or float(neck_m.max()) > 1e-3 or float(chest_m.max()) > 1e-3):
-                            y_span = max(neck_top_y - neck0_y, 0.015)
-                            t_neck = np.clip((neck_top_y - P[:, 1].astype(np.float64)) / y_span, 0.0, 1.0)
-                            has_src_neck = (float(neck_m.max()) > 1e-3) or (float(chest_m.max()) > 1e-3)
+                            has_src_neck = (float(neck_m.max()) > 0.05) or (float(chest_m.max()) > 1e-3)
+                            if has_src_neck:
+                                # Trust the MMD author's painted neck weights so chin/jawline vertices stay 100% Head
+                                t_neck = np.zeros(k, dtype=np.float64)
+                            else:
+                                # Only synthesize neck bend on rigid-Head models, strictly inside the rear/lower neck cylinder
+                                y_span = max(neck1_y - neck0_y, 0.015)
+                                head_z = float(face_tpl_pos["Head"][2]) if "Head" in face_tpl_pos else 0.0
+                                in_neck_cyl = P[:, 2].astype(np.float64) < (head_z + 0.030)
+                                t_neck = np.where(
+                                    in_neck_cyl,
+                                    np.clip((neck1_y + 0.004 - P[:, 1].astype(np.float64)) / y_span, 0.0, 1.0),
+                                    0.0,
+                                )
                             if np.any(t_neck > 1e-3) or has_src_neck:
                                 n1_col = len(wnames); wnames.append("Neck_1")
                                 n0_col = len(wnames); wnames.append("Neck_0")
@@ -912,10 +923,10 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
                                     sc = float(chest_m[vi])
                                     if tv <= 1e-3 and sn <= 1e-3 and sc <= 1e-3:
                                         continue
-                                    # Combine source neck/collar weights (if authored) with smooth jawline transition
+                                    # Combine source neck/collar weights (if authored) with smooth neck cylinder bend
                                     w_sp2 = sc if (has_sp2 and sc > 1e-5) else 0.0
-                                    w_n0 = max(0.40 * tv, 0.65 * sn + (0.0 if has_sp2 else sc))
-                                    w_n1 = max(0.45 * tv, 0.35 * sn)
+                                    w_n0 = max(0.40 * tv, 0.55 * sn + (0.0 if has_sp2 else sc))
+                                    w_n1 = max(0.45 * tv, 0.45 * sn)
                                     tot_n = w_n0 + w_n1 + w_sp2
                                     if tot_n > 0.98:
                                         scale_n = 0.98 / tot_n
