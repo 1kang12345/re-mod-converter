@@ -82,6 +82,8 @@ TEXRT, RPNG = decode_textures()
 
 # ------------------------------------------------------------------ 2) Blender import through RE Mesh Editor
 bpy.ops.wm.read_homefile(use_empty=True)
+if "RE_Mesh_Editor" not in bpy.context.preferences.addons:
+    bpy.ops.preferences.addon_enable(module="RE_Mesh_Editor")
 prefs = bpy.context.preferences.addons["RE_Mesh_Editor"].preferences
 cache = RB / "tex_cache"; cache.mkdir(parents=True, exist_ok=True)
 prefs.textureCachePath = str(cache)
@@ -219,17 +221,22 @@ def find_material_name(mname):
 # ------------------------------------------------------------------ 3) in-Blender upright UV regression
 uv_check = {}
 face_key = None
+face_mat_name = None
 if META.get("face_primary_material") is not None:
     for sp in META["kinds"]["face"]["submeshes"]:
         if sp["source_index"] == META["face_primary_material"]:
             face_key = sp["texture_key"]
+            face_mat_name = sp["name"]
 if face_key:
     img = bpy.data.images.load(str(RPNG / (face_key + ".png")), check_existing=False)
     try:
         Wd, Hd = int(img.size[0]), int(img.size[1])
         px = np.array(img.pixels[:], dtype=np.float32).reshape(Hd, Wd, 4)  # row 0 = bottom in Blender pixels
         for o in meshes:
-            if not o.data.materials or face_key not in (find_material_name(o.data.materials[0].name) or ""):
+            if not o.data.materials:
+                continue
+            m_matched = find_material_name(o.data.materials[0].name) or ""
+            if m_matched != face_mat_name and name_to_key.get(m_matched) != face_key:
                 continue
             me = o.data; ul = me.uv_layers[0].data
             zs = np.array([(o.matrix_world @ v.co).z for v in me.vertices])

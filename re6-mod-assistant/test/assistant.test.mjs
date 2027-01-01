@@ -285,6 +285,11 @@ test('Bone mapper handles multilingual X->Y presets and ancestor folding', () =>
   assert.equal(preset.directMap['左人指１'], 'l_hand_index_0')
   assert.equal(preset.foldToAncestorMap['前髪1'], 'spine_0')
   assert.equal(classifySourceBone({ name: '腰キャンセル左' }).category, 'helper')
+  assert.equal(classifySourceBone({ name: '+右足D' }).canonical, 'upper_leg_r')
+  assert.equal(classifySourceBone({ name: '+左足D' }).canonical, 'upper_leg_l')
+  assert.equal(classifySourceBone({ name: '+右ひざD' }).canonical, 'lower_leg_r')
+  assert.equal(classifySourceBone({ name: '+左足首D' }).canonical, 'foot_l')
+  assert.equal(classifySourceBone({ name: '+右足先EX' }).canonical, 'toe_r')
 })
 
 test('Profiles support aliases, directional target detection, and custom JSON profiles', () => {

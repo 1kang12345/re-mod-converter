@@ -294,5 +294,52 @@ class TestChainUpgrades(unittest.TestCase):
         self.assertEqual(len(skirt_links), 8)
 
 
+class TestUniversalHardening(unittest.TestCase):
+    def test_split_triangles_over_65535_verts(self):
+        from toolkit.re4r.prepare import _split_triangles_by_vertex_limit
+        # Build 70,000 unique vertices across 35,000 disjoint/strip triangles
+        n_verts = 70000
+        rng = np.random.default_rng(7)
+        pos = np.column_stack([rng.uniform(-0.3, 0.3, n_verts),
+                               np.linspace(0.0, 1.7, n_verts),
+                               rng.uniform(-0.2, 0.2, n_verts)])
+        # Triangles covering all 70,000 unique vertices
+        tris = np.arange(n_verts - (n_verts % 3), dtype=np.int64).reshape(-1, 3)
+        chunks = _split_triangles_by_vertex_limit(tris, pos, max_verts=30000)
+        self.assertGreaterEqual(len(chunks), 3)
+        total_tris = sum(len(c) for c in chunks)
+        self.assertEqual(total_tris, len(tris))
+        for c in chunks:
+            self.assertLessEqual(len(np.unique(c)), 30000)
+
+    def test_auto_skip_coincident_swap_and_decal_overlay(self):
+        from toolkit.common.adaptive_rig import _detect_auto_skip_materials
+        # 2 coincident face meshes: mat 0 = 'face+' (Head_BQ.png), mat 1 = 'face' (Head.png),
+        # plus mat 2 = '表情' (BQ.png, 85% transparent)
+        pts = np.array([[0.0, 1.5, 0.1], [0.1, 1.5, 0.1], [0.0, 1.6, 0.1], [0.1, 1.6, 0.1]], dtype=np.float64)
+        v = np.vstack([pts, pts, pts + [0.0, 0.0, 0.01]])
+        faces = np.array([[0, 1, 2], [1, 3, 2],
+                          [4, 5, 6], [5, 7, 6],
+                          [8, 9, 10]], dtype=np.int64)
+        mats = [
+            {"name": "face+", "tex": "Head_BQ.png", "alpha": 1.0, "start": 0, "end": 2},
+            {"name": "face", "tex": "Head.png", "alpha": 1.0, "start": 2, "end": 4},
+            {"name": "表情", "tex": "BQ.png", "alpha": 1.0, "start": 4, "end": 5},
+        ]
+        tex = [
+            {"alpha_transparent_fraction": 0.0},
+            {"alpha_transparent_fraction": 0.0},
+            {"alpha_transparent_fraction": 0.85},
+        ]
+        src = SimpleNamespace(
+            v=v, faces=faces, materials=mats,
+            material_vertices=lambda mi: np.unique(faces[mats[mi]["start"]:mats[mi]["end"]]),
+        )
+        skipped = _detect_auto_skip_materials(src, [0, 1, 2], tex)
+        self.assertIn(0, skipped)      # face+ skipped in favor of face
+        self.assertNotIn(1, skipped)   # base face kept
+        self.assertIn(2, skipped)      # transparent 表情 decal skipped
+
+
 if __name__ == "__main__":
     unittest.main()

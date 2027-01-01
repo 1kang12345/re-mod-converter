@@ -667,7 +667,9 @@ class RigResult:
 
 # --------------------------------------------------------------------------- part classification
 HAIR_TOKENS = ["hair", "hat", "cap", "helmet", "hood", "beret", "bonnet", "发", "髮", "髪", "帽", "头饰", "头花", "头冠"]
-FACE_TOKENS = ["face", "eye", "brow", "lash", "lip", "teeth", "tooth", "mouth", "tongue", "face", "眼", "眉", "睫", "唇", "牙", "齿", "舌", "脸", "顔", "鼻", "目"]
+FACE_TOKENS = ["face", "eye", "brow", "lash", "lip", "teeth", "tooth", "mouth", "tongue", "口腔", "眼", "眉", "睫", "唇", "牙", "齿", "舌", "脸", "顔", "鼻", "目"]
+_SWAP_ALT_TOKENS = ("+", "_bq", "bq", "blush", "alt", "dark", "yandere", "shadow", "黑脸", "脸红")
+_OVERLAY_DECAL_TOKENS = ("表情", "bq", "blush", "脸红", "黑脸", "decal", "overlay", "sweat", "汗", "泪", "heart", "star", "cheek", "sticker")
 
 
 def _name_matches(text, tokens):
@@ -678,6 +680,82 @@ def _name_matches(text, tokens):
     return False
 
 
+def _swap_alt_penalty(m):
+    """Higher score => more likely to be an alternate MMD expression/swap copy rather than the base mesh."""
+    nm = (m.get("name") or "").lower()
+    tx = (m.get("tex") or "").lower()
+    score = 0
+    if nm.endswith("+") or "+" in nm:
+        score += 4
+    for tok in _SWAP_ALT_TOKENS:
+        if tok in nm:
+            score += 2
+        if tok in tx:
+            score += 2
+    if float(m.get("alpha", 1.0)) < 0.99:
+        score += 3
+    return score
+
+
+def _detect_auto_skip_materials(source, head_mats, tex):
+    """Identify MMD duplicate expression-swap meshes (Z-fighting copies) and transparent face decal overlays."""
+    auto_skip = {}
+    head_set = set(head_mats)
+    model_h = float(source.v[:, 1].max() - source.v[:, 1].min()) if len(source.v) else 1.0
+    tol = max(1e-4 * model_h, 1e-4)
+
+    # 1) Coincident duplicate swap meshes (same vertex count + triangle count, identical positions)
+    by_shape = {}
+    for mi, m in enumerate(source.materials):
+        n_tris = int(m["end"] - m["start"])
+        if n_tris <= 0:
+            continue
+        vids = source.material_vertices(mi)
+        by_shape.setdefault((len(vids), n_tris), []).append((mi, vids))
+    for (_, _), group in by_shape.items():
+        if len(group) < 2:
+            continue
+        # Compare pairs within same vertex/triangle signature
+        checked = set()
+        for idx_a in range(len(group)):
+            mi_a, vids_a = group[idx_a]
+            if mi_a in checked:
+                continue
+            pa = source.v[vids_a]
+            pa_min, pa_max = pa.min(0), pa.max(0)
+            cluster = [mi_a]
+            for idx_b in range(idx_a + 1, len(group)):
+                mi_b, vids_b = group[idx_b]
+                if mi_b in checked:
+                    continue
+                pb = source.v[vids_b]
+                if float(np.abs(pa_min - pb.min(0)).max()) > tol or float(np.abs(pa_max - pb.max(0)).max()) > tol:
+                    continue
+                # Sort vertices lexicographically so vertex-order permutations still match
+                sa = pa[np.lexsort((pa[:, 2], pa[:, 1], pa[:, 0]))]
+                sb = pb[np.lexsort((pb[:, 2], pb[:, 1], pb[:, 0]))]
+                if float(np.linalg.norm(sa - sb, axis=1).max()) <= tol:
+                    cluster.append(mi_b)
+                    checked.add(mi_b)
+            if len(cluster) >= 2:
+                # Keep the material with lowest alt-swap penalty (tie-break: last/base material or lower alpha penalty)
+                ranked = sorted(cluster, key=lambda mi: (_swap_alt_penalty(source.materials[mi]), mi))
+                keeper = ranked[0]
+                for dup_mi in ranked[1:]:
+                    auto_skip[dup_mi] = f"coincident_duplicate_of:{source.materials[keeper]['name']}(mat_{keeper})"
+
+    # 2) Transparent head expression decal overlays (e.g. 表情 / BQ.png)
+    for mi in head_mats:
+        if mi in auto_skip:
+            continue
+        m = source.materials[mi]
+        rec = tex[mi]
+        nm = f"{m['name']} {m.get('tex') or ''}"
+        if rec.get("alpha_transparent_fraction", 0.0) >= 0.60 and _name_matches(nm, _OVERLAY_DECAL_TOKENS):
+            auto_skip[mi] = f"expression_decal_overlay(alpha_trans={rec['alpha_transparent_fraction']:.2f})"
+    return auto_skip
+
+
 def classify_parts(source):
     """Weight-first automatic part classification (no material names baked in).
 
@@ -685,7 +763,7 @@ def classify_parts(source):
       hand_materials: {mi: radius}
       hand_tri_masks: {mi: bool array}  (per triangle within material)
       groups: {'body': [mi], 'face': [mi], 'hair': [mi]}
-      candidates/head_materials/translucent
+      candidates/head_materials/translucent/auto_skip
     """
     stats = source.material_stats()
     tex = source.texture_info()
@@ -702,8 +780,14 @@ def classify_parts(source):
             mask = np.ones(len(f), dtype=bool)
             hand_tri_masks[mi] = mask
             hand_materials[mi] = st["hand_frac"]
-    # RE4R three-way split: head-weighted materials -> face / hair, rest -> body
-    head_mats = [st["index"] for st in stats if st["head_frac"] >= 0.99 and st["head_tri_frac"] >= 0.99]
+    # RE4R three-way split: head-weighted (or head+neck-weighted face shell) -> face / hair, rest -> body
+    head_mats = [
+        st["index"] for st in stats
+        if (st["head_frac"] >= 0.99 and st["head_tri_frac"] >= 0.99)
+        or (st.get("head_neck_frac", st["head_frac"]) >= 0.98
+            and st.get("head_neck_tri_frac", st["head_tri_frac"]) >= 0.98
+            and st["head_frac"] >= 0.70)
+    ]
     face, hair = [], []
     # head bbox from all head candidates to judge un-named leftovers geometrically
     if head_mats:
@@ -714,7 +798,7 @@ def classify_parts(source):
         m = source.materials[mi]
         texname = m.get("tex") or ""
         nm = f"{m['name']} {texname}"
-        if _name_matches(nm, HAIR_TOKENS) and not _name_matches(nm, FACE_TOKENS[:-0] if False else ["eye", "brow", "lash", "lip", "teeth"]):
+        if _name_matches(nm, HAIR_TOKENS) and not _name_matches(nm, ["eye", "brow", "lash", "lip", "teeth", "口腔"]):
             hair.append(mi)
         elif _name_matches(nm, FACE_TOKENS):
             face.append(mi)
@@ -734,8 +818,9 @@ def classify_parts(source):
             translucent[mi] = dict(name=source.materials[mi]["name"], tex=rec["tex"],
                                    transparent_fraction=rec["alpha_transparent_fraction"],
                                    alpha_range=[rec["alpha_min"], rec["alpha_max"]])
+    auto_skip = _detect_auto_skip_materials(source, head_mats, tex)
     return dict(hand_materials=hand_materials, hand_tri_masks=hand_tri_masks, groups=groups,
-                head_materials=head_mats, translucent=translucent,
+                head_materials=head_mats, translucent=translucent, auto_skip=auto_skip,
                 material_stats=stats, texture_info=tex)
 
 

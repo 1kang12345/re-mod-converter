@@ -116,10 +116,15 @@ def run_pipeline(source_pmx, target_char, master_zip, out_dir, name=None, versio
         strategies = {}
         for mi, rec in parts["translucent"].items():
             strategies[mi] = "opaque"
+        for mi, reason in (parts.get("auto_skip") or {}).items():
+            strategies[mi] = "skip"
+            print(f"[re4r] auto-skip material [{mi}] {src.materials[mi]['name']!r}: {reason}", flush=True)
         cli_over = parse_translucent_overrides(translucent)
         for k, v in cli_over.items():
             matched = False
-            for mi in parts["translucent"]:
+            for mi in range(len(src.materials)):
+                if mi not in parts["translucent"] and mi not in (parts.get("auto_skip") or {}):
+                    continue
                 if str(mi) == k or src.materials[mi]["name"].lower() == k or (parts["texture_info"][mi]["tex"] or "").lower() == k:
                     strategies[mi] = v; matched = True
             if not matched and k not in ("skip", "opaque", "keep"):
@@ -127,11 +132,13 @@ def run_pipeline(source_pmx, target_char, master_zip, out_dir, name=None, versio
         for mi in range(len(src.materials)):
             strategies.setdefault(mi, "opaque")
         target = build_target_from_template(template_info)
-        rig = AdaptiveRig(src, target, strategy=strategy, face_materials=parts["groups"]["face"],
+        active_face_mats = [mi for mi in parts["groups"]["face"] if strategies.get(mi) != "skip"]
+        rig = AdaptiveRig(src, target, strategy=strategy, face_materials=active_face_mats,
                           head_scale=head_scale)
         res = rig.transform()
         log["rig"] = res.info; log["rig"]["proportions"] = rig.proportions
         log["parts"] = dict(translucent={str(k): v for k, v in parts["translucent"].items()},
+                            auto_skip={str(k): v for k, v in (parts.get("auto_skip") or {}).items()},
                             strategies={str(k): v for k, v in strategies.items()},
                             groups={k: [src.materials[i]["name"] for i in v] for k, v in parts["groups"].items()},
                             hand_materials={str(k): v for k, v in parts["hand_materials"].items()})

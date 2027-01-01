@@ -208,6 +208,8 @@ def main(prep_dir, out_root, slot=None):
             raise RuntimeError(f"{kind}: weighted bones missing from embedded skeleton: {missing_names[:6]}")
         weighted_names = sorted({nm for sp in sub_specs for nm in sp["weighted_names"]},
                                 key=lambda nm: tname_to_idx[nm])
+        if len(weighted_names) > 255:
+            raise RuntimeError(f"{kind}: {len(weighted_names)} weighted bones exceeds RE4R uint8 skinning limit (255)")
         remap_slot = {nm: i for i, nm in enumerate(weighted_names)}
         tmpl_skel.weightedBones = weighted_names
         bone_bboxes = {nm: [np.array([1e18] * 3), np.array([-1e18] * 3)] for nm in weighted_names}

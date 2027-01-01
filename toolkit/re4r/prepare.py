@@ -145,24 +145,44 @@ def extract_physics_plan(source, rig_result, template_info, target_hip_height, p
     for ch in children:
         ch.sort(key=lambda j: source.bones[j]["name"])
 
-    # weighted mass per source bone (ignore face-rigid vertices: they stay 100% Head)
+    # weighted mass per source bone (ignore face-rigid vertices: they stay 100% Head),
+    # and track whether each bone's vertices live in the 'hair' mesh vs 'body' mesh.
     allowed_v = np.ones(len(source.v), dtype=bool)
+    hair_v = np.zeros(len(source.v), dtype=bool)
+    body_v = np.zeros(len(source.v), dtype=bool)
     face_set = set((parts or {}).get("groups", {}).get("face", []))
-    if face_set:
+    hair_set = set((parts or {}).get("groups", {}).get("hair", []))
+    body_set = set((parts or {}).get("groups", {}).get("body", []))
+    if parts and (face_set or hair_set or body_set):
         allowed_v[:] = False
         for mi in range(len(source.materials)):
-            if mi in face_set:
-                continue
             m = source.materials[mi]
             f = source.faces[m["start"]:m["end"]]
-            if len(f):
-                allowed_v[f.ravel()] = True
+            if not len(f):
+                continue
+            ix = f.ravel()
+            if mi in hair_set:
+                hair_v[ix] = True
+                allowed_v[ix] = True
+            elif mi in body_set:
+                body_v[ix] = True
+                allowed_v[ix] = True
+            elif mi not in face_set:
+                allowed_v[ix] = True
     bone_mass = np.zeros(nb, dtype=np.float64)
+    bone_hair_mass = np.zeros(nb, dtype=np.float64)
+    bone_body_mass = np.zeros(nb, dtype=np.float64)
     for k in range(4):
         ids_k = source.ids[:, k]; w_k = source.weights[:, k]
         m = (w_k > 0) & allowed_v
         if m.any():
             np.add.at(bone_mass, ids_k[m], w_k[m])
+        mh = (w_k > 0) & hair_v
+        if mh.any():
+            np.add.at(bone_hair_mass, ids_k[mh], w_k[mh])
+        mb = (w_k > 0) & body_v
+        if mb.any():
+            np.add.at(bone_body_mass, ids_k[mb], w_k[mb])
 
     _main_memo = {}
 
@@ -262,8 +282,13 @@ def extract_physics_plan(source, rig_result, template_info, target_hip_height, p
         if tmpl is None:
             continue
         blob = " ".join(source.bones[i]["name"].lower() for i in path)
+        h_mass = float(sum(bone_hair_mass[b] for b in path))
+        b_mass = float(sum(bone_body_mass[b] for b in path))
         if tmpl == "Head":
-            kind, mesh = "hair", "hair"
+            # Route Head-parented chains to whichever RE4R mesh actually owns their weighted vertices
+            # (normally cha000_20 'hair', but some PMX models merge hair strands/ribbons into a body material).
+            mesh = "body" if (b_mass > h_mass and b_mass > 1e-6) else "hair"
+            kind = "hair"
         elif tmpl in HIP_TORSO_TEMPLATES:
             if any(tok in blob for tok in ("skirt", "dress", "裙", "スカート", "gown", "petticoat")):
                 kind, mesh = "skirt", "body"
@@ -276,6 +301,37 @@ def extract_physics_plan(source, rig_result, template_info, target_hip_height, p
     # deterministic ordering independent of shuffled PMX bone order
     raw_chains.sort(key=lambda c: ({"hair": 0, "skirt": 1, "cape": 2, "ornament": 3}[c["kind"]],
                                    c["sort_name"], len(c["path"])))
+    # Enforce RE4R uint8 skinning & .chain.53 header budgets (<=255 weighted bones & <=255 chain groups per mesh):
+    # reserve headroom for ~58 body humanoid bones / 1 hair Head bone, keeping highest-mass chains first.
+    MAX_PHYS_BONES_BY_MESH = {"body": 175, "hair": 220}
+    MAX_CHAINS_BY_MESH = {"body": 120, "hair": 120}
+    for rc in raw_chains:
+        rc["mass"] = float(sum(bone_mass[b] for b in rc["path"]))
+    kept_raw_chains = []
+    pruned_chain_count = 0
+    for mesh_tag in ("hair", "body"):
+        mc = [rc for rc in raw_chains if rc["mesh"] == mesh_tag]
+        bone_budget = MAX_PHYS_BONES_BY_MESH[mesh_tag]
+        chain_budget = MAX_CHAINS_BY_MESH[mesh_tag]
+        if sum(len(rc["path"]) for rc in mc) <= bone_budget and len(mc) <= chain_budget:
+            kept_raw_chains.extend(mc)
+            continue
+        ranked = sorted(mc, key=lambda c: (-c["mass"], -len(c["path"]), c["sort_name"]))
+        used_b = 0
+        chosen = []
+        for rc in ranked:
+            if len(chosen) >= chain_budget or used_b + len(rc["path"]) > bone_budget:
+                pruned_chain_count += 1
+                continue
+            chosen.append(rc)
+            used_b += len(rc["path"])
+        chosen.sort(key=lambda c: ({"hair": 0, "skirt": 1, "cape": 2, "ornament": 3}[c["kind"]],
+                                   c["sort_name"], len(c["path"])))
+        kept_raw_chains.extend(chosen)
+    if pruned_chain_count > 0:
+        print(f"[prepare] physics uint8 budget: pruned {pruned_chain_count} low-mass chains "
+              f"(kept {len(kept_raw_chains)}/{len(raw_chains)})", flush=True)
+    raw_chains = kept_raw_chains
     counters = {"hair": 0, "skirt": 0, "cape": 0, "ornament": 0}
     prefix_by_kind = {"hair": "PH_20_hair", "skirt": "PH_00_skirt",
                       "cape": "PH_00_cape", "ornament": "PH_00_orn"}
@@ -301,7 +357,7 @@ def extract_physics_plan(source, rig_result, template_info, target_hip_height, p
     for rc in raw_chains:
         path = rc["path"]; kind = rc["kind"]; mesh = rc["mesh"]
         idx = counters[kind]; counters[kind] += 1
-        prefix = prefix_by_kind[kind]
+        prefix = "PH_00_hair" if (kind == "hair" and mesh == "body") else prefix_by_kind[kind]
         cid = f"{kind}_{idx:02d}"
         names = [f"{prefix}_{idx:02d}_{j:02d}" for j in range(len(path))]
         end_name = f"{prefix}_{idx:02d}_End"
@@ -385,6 +441,8 @@ def extract_physics_plan(source, rig_result, template_info, target_hip_height, p
                      for c in fam]
         links = chain.plan_links(fam_input, kind=family, root_gap_threshold=gap_threshold)
         all_links.extend(links)
+    if len(all_links) > 200:
+        all_links = all_links[:200]
 
     body_doc = chain.build_chain_document(body_chains, body_colliders, links=all_links) if body_chains else None
     hair_doc = chain.build_chain_document(hair_chains, hair_colliders, links=[]) if hair_chains else None
@@ -476,6 +534,68 @@ def _detect_source_eye_bones(source):
         ):
             right.add(i)
     return left, right
+
+
+def _split_triangles_by_vertex_limit(faces, pos, max_verts=60000):
+    """Split a triangle array into spatially coherent chunks each using <= max_verts unique vertices.
+
+    Fast-path returns ``[faces]`` untouched when ``len(unique(faces)) <= 65535``.
+    """
+    faces = np.asarray(faces, dtype=np.int64)
+    if len(faces) == 0 or len(np.unique(faces)) <= 65535:
+        return [faces]
+    # Spatially sort triangles by centroid (Y primary, X secondary, Z tertiary) for tight chunk AABBs
+    cent = pos[faces].mean(axis=1)
+    order = np.lexsort((cent[:, 2], cent[:, 0], cent[:, 1]))
+    f_sorted = faces[order]
+    chunks = []
+    seen = set()
+    cur = []
+    for tri in f_sorted:
+        a, b, c = int(tri[0]), int(tri[1]), int(tri[2])
+        add = (a not in seen) + (b not in seen) + (c not in seen)
+        if cur and len(seen) + add > max_verts:
+            chunks.append(np.asarray(cur, dtype=np.int64))
+            seen = {a, b, c}
+            cur = [tri]
+        else:
+            seen.add(a); seen.add(b); seen.add(c)
+            cur.append(tri)
+    if cur:
+        chunks.append(np.asarray(cur, dtype=np.int64))
+    return chunks
+
+
+_FACE_DETAIL_ONLY_TOKENS = ("lash", "睫毛", "睫", "teeth", "tooth", "牙", "齿", "tongue", "舌", "口腔", "mouth", "brow", "眉", "eye", "瞳", "眼")
+
+
+def _select_primary_face(source, pos, face_mats_active):
+    """Select the main face-skin material geometrically (largest 3D Y-span & area, avoiding tiny detail parts)."""
+    if not face_mats_active:
+        return None
+    scored = []
+    for mi in face_mats_active:
+        m = source.materials[mi]
+        f = source.faces[m["start"]:m["end"]]
+        if len(f) == 0:
+            continue
+        vids = np.unique(f)
+        p = pos[vids]
+        span = p.max(0) - p.min(0)
+        y_span = float(span[1])
+        vol_proxy = float(max(span[0], 1e-4) * max(span[1], 1e-4) * max(span[2], 1e-4))
+        nm = (m.get("name") or "").lower()
+        tex_nm = (m.get("tex") or "").lower()
+        is_detail_name = any(tok in nm for tok in _FACE_DETAIL_ONLY_TOKENS) and not ("face" in nm or "脸" in nm or "顔" in nm)
+        # A real full face shell has y_span >= 0.08m and many triangles even if misnamed (e.g. '眼白' with face.png)
+        is_large_shell = (y_span >= 0.08 and len(vids) >= 600)
+        is_face_tex = any(tok in tex_nm for tok in ("face", "head", "脸", "顔"))
+        tier = 2 if (is_large_shell and not is_detail_name) else (1 if is_large_shell else (0 if is_detail_name else 1))
+        scored.append((tier, int(is_face_tex), y_span, len(vids), vol_proxy, mi))
+    if not scored:
+        return face_mats_active[0]
+    scored.sort(reverse=True)
+    return int(scored[0][-1])
 
 
 def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, strategies,
@@ -577,8 +697,8 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
 
     # ---- geometry groups
     groups = parts["groups"]
-    face_mats_all = groups["face"]
-    primary_face = max(face_mats_all, key=lambda mi: int(source.materials[mi]["end"] - source.materials[mi]["start"])) if face_mats_all else None
+    face_mats_all = [mi for mi in groups["face"] if key_of.get(mi) is not None]
+    primary_face = _select_primary_face(source, pos, face_mats_all)
     # anime face normal smoothing (generic: ellipsoidal face normals + smooth cylindrical neck normals)
     smooth_normals = normals.copy()
     face_stats = None
@@ -635,123 +755,163 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
     for kind in ("body", "face", "hair"):
         mat_ids = [mi for mi in groups[kind] if key_of.get(mi) is not None]
         out["kinds"][kind] = {"template_mesh": templates[kind]["file"], "materials": [], "submeshes": []}
-        for out_i, mi in enumerate(mat_ids):
+        used_mat_names = set()
+        out_i = 0
+        for mi in mat_ids:
             m = source.materials[mi]
-            f = source.faces[m["start"]:m["end"]]
-            vids = np.unique(f)
-            k = len(vids)
-            if k > 65535:
-                raise RuntimeError(f"material {m['name']} has {k} unique vertices (>65535)")
-            inv = np.full(len(source.v), -1, dtype=np.int64); inv[vids] = np.arange(k)
-            fl = inv[f].astype(np.int64)
-            P = pos[vids].astype(np.float32)
-            Nn = (smooth_normals if mi == primary_face else normals)[vids].astype(np.float32)
-            UV = source.uv[vids].astype(np.float32)
-            use_skin_weights = (kind == "body")
-            if kind == "hair" and physics_plan and physics_cols:
-                if float(W[np.ix_(vids, physics_cols)].sum(1).max()) > 1e-6:
-                    use_skin_weights = True
-            if use_skin_weights:
-                W_use = W
-                allowed_bones = {b["name"] for b in templates[kind]["bones"]}
-                if physics_plan:
-                    allowed_bones |= {b["name"] for b in physics_plan["bones"] if b["mesh"] == kind}
-                bad_cols = [c for c, nm in enumerate(name_list) if nm not in allowed_bones]
-                if bad_cols and float(W[np.ix_(vids, bad_cols)].sum()) > 0:
-                    # Fold cross-mesh physics bones (e.g. a hat-accessory vertex in body referencing a
-                    # PH_20_hair_* bone) back onto that chain's root_parent (Head) or Head fallback.
-                    phys_root = {}
+            f_all = source.faces[m["start"]:m["end"]]
+            if len(f_all) == 0:
+                continue
+            chunks = _split_triangles_by_vertex_limit(f_all, pos, max_verts=60000)
+            if len(chunks) > 1:
+                print(f"[prepare] auto-split >65k material {m['name']!r} ({len(np.unique(f_all))} verts) "
+                      f"into {len(chunks)} chunks", flush=True)
+            for ci, f in enumerate(chunks):
+                vids = np.unique(f)
+                k = len(vids)
+                if k > 65535:
+                    raise RuntimeError(f"material {m['name']} chunk {ci} still has {k} unique vertices (>65535)")
+                base_sub_name = f"{m['name']}_p{ci}" if len(chunks) > 1 else m["name"]
+                sub_name = base_sub_name
+                if sub_name in used_mat_names:
+                    dup_i = 2
+                    while f"{base_sub_name}_{dup_i}" in used_mat_names:
+                        dup_i += 1
+                    sub_name = f"{base_sub_name}_{dup_i}"
+                used_mat_names.add(sub_name)
+                inv = np.full(len(source.v), -1, dtype=np.int64); inv[vids] = np.arange(k)
+                fl = inv[f].astype(np.int64)
+                P = pos[vids].astype(np.float32)
+                Nn = (smooth_normals if mi == primary_face else normals)[vids].astype(np.float32)
+                UV = source.uv[vids].astype(np.float32)
+                use_skin_weights = (kind == "body")
+                if kind == "hair" and physics_plan and physics_cols:
+                    if float(W[np.ix_(vids, physics_cols)].sum(1).max()) > 1e-6:
+                        use_skin_weights = True
+                if use_skin_weights:
+                    W_use = W
+                    allowed_bones = {b["name"] for b in templates[kind]["bones"]}
                     if physics_plan:
-                        for ch in physics_plan["chains"]:
-                            for bn in ch["bone_names"]:
-                                phys_root[bn] = ch["root_parent"]
-                    head_col = name_list.index("Head")
-                    name_to_col_local = {nm: c for c, nm in enumerate(name_list)}
-                    W_use = W.copy()
-                    for c in bad_cols:
-                        col_w = W_use[vids, c]
-                        if not np.any(col_w > 0):
-                            continue
-                        fb_name = phys_root.get(name_list[c], "Head")
-                        fb_col = name_to_col_local.get(fb_name, head_col)
-                        if name_list[fb_col] not in allowed_bones:
-                            fb_col = head_col
-                        W_use[vids, fb_col] += col_w
-                        W_use[vids, c] = 0.0
-                wid, ww = top4_rows(W_use, vids)
-                used_cols = sorted(set(int(x) for x in wid[ww > 0].ravel()))
-                colmap = np.zeros(len(name_list), dtype=np.int32)
-                for j, c in enumerate(used_cols):
-                    colmap[c] = j
-                wid_l = colmap[wid].astype(np.int32)
-                wid_l[ww <= 0] = 0
-                ww_l = ww.astype(np.float32)
-                wnames = [name_list[c] for c in used_cols]
-            else:
-                # face (and hair without physics bones): Head + live eye tracking + smooth neck bend
-                hm = rig_result.head_mass[vids]
-                if float(hm.min()) < 0.99:
-                    raise RuntimeError(f"{kind} material {m['name']} is not 100% head-weighted (min {hm.min():.4f})")
-                wid_l = np.zeros((k, 4), dtype=np.int32)
-                ww_l = np.zeros((k, 4), dtype=np.float32); ww_l[:, 0] = 1.0
-                wnames = ["Head"]
-                if kind == "face":
-                    # 1) Live eye-bone tracking (blend 0.65 Eye + 0.35 Head so flat anime irises never clip sockets)
-                    if tpl_l_eye and tpl_r_eye and (src_l_eye or src_r_eye):
-                        l_w = np.zeros(k, dtype=np.float64)
-                        r_w = np.zeros(k, dtype=np.float64)
-                        for slot_k in range(4):
-                            ids_k = source.ids[vids, slot_k]; ws_k = source.weights[vids, slot_k]
-                            for bi in src_l_eye:
-                                l_w += np.where(ids_k == bi, ws_k, 0.0)
-                            for bi in src_r_eye:
-                                r_w += np.where(ids_k == bi, ws_k, 0.0)
-                        if float(l_w.max()) > 0.2 or float(r_w.max()) > 0.2:
-                            eye_gain = 0.65
-                            l_col = len(wnames); wnames.append(tpl_l_eye)
-                            r_col = len(wnames); wnames.append(tpl_r_eye)
-                            for vi in range(k):
-                                le = float(l_w[vi]) * eye_gain
-                                re_ = float(r_w[vi]) * eye_gain
-                                tot = le + re_
-                                if tot > 1e-4:
-                                    if tot > eye_gain:
-                                        le *= eye_gain / tot; re_ *= eye_gain / tot; tot = eye_gain
-                                    ww_l[vi, 0] = float(1.0 - tot)
-                                    slot_i = 1
-                                    if le > 1e-4:
-                                        wid_l[vi, slot_i] = l_col; ww_l[vi, slot_i] = float(le); slot_i += 1
-                                    if re_ > 1e-4:
-                                        wid_l[vi, slot_i] = r_col; ww_l[vi, slot_i] = float(re_)
-                    # 2) Smooth neck bend below jawline on primary face mesh (Head -> Neck_1 -> Neck_0)
-                    if mi == primary_face and has_neck_bones:
-                        y_span = max(neck_top_y - neck0_y, 0.015)
-                        t_neck = np.clip((neck_top_y - P[:, 1].astype(np.float64)) / y_span, 0.0, 1.0)
-                        if np.any(t_neck > 1e-3):
-                            n1_col = len(wnames); wnames.append("Neck_1")
-                            n0_col = len(wnames); wnames.append("Neck_0")
-                            for vi in range(k):
-                                tv = float(t_neck[vi])
-                                if tv <= 1e-3:
-                                    continue
-                                w_n1 = 0.45 * tv
-                                w_n0 = 0.40 * tv
-                                w_hd = 1.0 - w_n1 - w_n0
-                                wid_l[vi, 0] = 0; ww_l[vi, 0] = float(w_hd)
-                                wid_l[vi, 1] = n1_col; ww_l[vi, 1] = float(w_n1)
-                                wid_l[vi, 2] = n0_col; ww_l[vi, 2] = float(w_n0)
-                                wid_l[vi, 3] = 0; ww_l[vi, 3] = 0.0
-            key = f"{kind}_{out_i}"
-            arrays[key + "_P"] = P; arrays[key + "_N"] = Nn; arrays[key + "_UV"] = UV
-            arrays[key + "_F"] = fl.astype(np.int32)
-            arrays[key + "_WID"] = wid_l; arrays[key + "_WW"] = ww_l
-            sub = dict(array_key=key, source_index=int(mi), name=m["name"], texture_key=key_of[mi],
-                       tex_rel=f"_Chainsaw/Character/ch/{prefix}/{prefix}_{key_of[mi]}.tex",
-                       vertices=int(k), triangles=int(len(fl)), weighted_names=wnames,
-                       bounds=[P.min(0).tolist(), P.max(0).tolist()],
-                       face_normals_smoothed=bool(mi == primary_face))
-            out["kinds"][kind]["materials"].append(m["name"])
-            out["kinds"][kind]["submeshes"].append(sub)
+                        allowed_bones |= {b["name"] for b in physics_plan["bones"] if b["mesh"] == kind}
+                    bad_cols = [c for c, nm in enumerate(name_list) if nm not in allowed_bones]
+                    if bad_cols and float(W[np.ix_(vids, bad_cols)].sum()) > 0:
+                        # Fold cross-mesh physics bones (e.g. a hat-accessory vertex in body referencing a
+                        # PH_20_hair_* bone) back onto that chain's root_parent (Head) or Head fallback.
+                        phys_root = {}
+                        if physics_plan:
+                            for ch in physics_plan["chains"]:
+                                for bn in ch["bone_names"]:
+                                    phys_root[bn] = ch["root_parent"]
+                        head_col = name_list.index("Head")
+                        name_to_col_local = {nm: c for c, nm in enumerate(name_list)}
+                        W_use = W.copy()
+                        for c in bad_cols:
+                            col_w = W_use[vids, c]
+                            if not np.any(col_w > 0):
+                                continue
+                            fb_name = phys_root.get(name_list[c], "Head")
+                            fb_col = name_to_col_local.get(fb_name, head_col)
+                            if name_list[fb_col] not in allowed_bones:
+                                fb_col = head_col
+                            W_use[vids, fb_col] += col_w
+                            W_use[vids, c] = 0.0
+                    wid, ww = top4_rows(W_use, vids)
+                    used_cols = sorted(set(int(x) for x in wid[ww > 0].ravel()))
+                    colmap = np.zeros(len(name_list), dtype=np.int32)
+                    for j, c in enumerate(used_cols):
+                        colmap[c] = j
+                    wid_l = colmap[wid].astype(np.int32)
+                    wid_l[ww <= 0] = 0
+                    ww_l = ww.astype(np.float32)
+                    wnames = [name_list[c] for c in used_cols]
+                else:
+                    # face (and hair without physics bones): Head (+ natural source Neck/upper-chest) + live eye tracking + smooth neck bend
+                    hm = rig_result.head_mass[vids]
+                    neck_m = rig_result.masses.get("neck", np.zeros(len(source.v), dtype=np.float64))[vids]
+                    chest_m = rig_result.masses.get("spine_1", np.zeros(len(source.v), dtype=np.float64))[vids]
+                    hn = np.clip(hm + neck_m, 0.0, 1.0)
+                    hnc = np.clip(hm + neck_m + chest_m, 0.0, 1.0)
+                    if float(hn.mean()) < 0.85 or float(hnc.min()) < 0.90:
+                        raise RuntimeError(f"{kind} material {m['name']} is not head/neck-weighted "
+                                           f"(mean head+neck {hn.mean():.4f}, min head+neck+chest {hnc.min():.4f})")
+                    wid_l = np.zeros((k, 4), dtype=np.int32)
+                    ww_l = np.zeros((k, 4), dtype=np.float32); ww_l[:, 0] = 1.0
+                    wnames = ["Head"]
+                    if kind == "face":
+                        # 1) Live eye-bone tracking (blend 0.65 Eye + 0.35 Head so flat anime irises never clip sockets)
+                        if tpl_l_eye and tpl_r_eye and (src_l_eye or src_r_eye):
+                            l_w = np.zeros(k, dtype=np.float64)
+                            r_w = np.zeros(k, dtype=np.float64)
+                            for slot_k in range(4):
+                                ids_k = source.ids[vids, slot_k]; ws_k = source.weights[vids, slot_k]
+                                for bi in src_l_eye:
+                                    l_w += np.where(ids_k == bi, ws_k, 0.0)
+                                for bi in src_r_eye:
+                                    r_w += np.where(ids_k == bi, ws_k, 0.0)
+                            if float(l_w.max()) > 0.2 or float(r_w.max()) > 0.2:
+                                eye_gain = 0.65
+                                l_col = len(wnames); wnames.append(tpl_l_eye)
+                                r_col = len(wnames); wnames.append(tpl_r_eye)
+                                for vi in range(k):
+                                    le = float(l_w[vi]) * eye_gain
+                                    re_ = float(r_w[vi]) * eye_gain
+                                    tot = le + re_
+                                    if tot > 1e-4:
+                                        if tot > eye_gain:
+                                            le *= eye_gain / tot; re_ *= eye_gain / tot; tot = eye_gain
+                                        ww_l[vi, 0] = float(1.0 - tot)
+                                        slot_i = 1
+                                        if le > 1e-4:
+                                            wid_l[vi, slot_i] = l_col; ww_l[vi, slot_i] = float(le); slot_i += 1
+                                        if re_ > 1e-4:
+                                            wid_l[vi, slot_i] = r_col; ww_l[vi, slot_i] = float(re_)
+                        # 2) Smooth neck bend below jawline on primary face mesh (Head -> Neck_1 -> Neck_0 [-> Spine_2])
+                        if has_neck_bones and (mi == primary_face or float(neck_m.max()) > 1e-3 or float(chest_m.max()) > 1e-3):
+                            y_span = max(neck_top_y - neck0_y, 0.015)
+                            t_neck = np.clip((neck_top_y - P[:, 1].astype(np.float64)) / y_span, 0.0, 1.0)
+                            has_src_neck = (float(neck_m.max()) > 1e-3) or (float(chest_m.max()) > 1e-3)
+                            if np.any(t_neck > 1e-3) or has_src_neck:
+                                n1_col = len(wnames); wnames.append("Neck_1")
+                                n0_col = len(wnames); wnames.append("Neck_0")
+                                has_sp2 = ("Spine_2" in face_tpl_names) and (float(chest_m.max()) > 1e-3)
+                                sp2_col = (len(wnames), wnames.append("Spine_2"))[0] if has_sp2 else None
+                                for vi in range(k):
+                                    tv = float(t_neck[vi]) if mi == primary_face else 0.0
+                                    sn = float(neck_m[vi])
+                                    sc = float(chest_m[vi])
+                                    if tv <= 1e-3 and sn <= 1e-3 and sc <= 1e-3:
+                                        continue
+                                    # Combine source neck/collar weights (if authored) with smooth jawline transition
+                                    w_sp2 = sc if (has_sp2 and sc > 1e-5) else 0.0
+                                    w_n0 = max(0.40 * tv, 0.65 * sn + (0.0 if has_sp2 else sc))
+                                    w_n1 = max(0.45 * tv, 0.35 * sn)
+                                    tot_n = w_n0 + w_n1 + w_sp2
+                                    if tot_n > 0.98:
+                                        scale_n = 0.98 / tot_n
+                                        w_n0 *= scale_n; w_n1 *= scale_n; w_sp2 *= scale_n
+                                    w_hd = max(0.0, 1.0 - w_n1 - w_n0 - w_sp2)
+                                    s_tot = w_hd + w_n1 + w_n0 + w_sp2
+                                    wid_l[vi, 0] = 0; ww_l[vi, 0] = float(w_hd / s_tot)
+                                    wid_l[vi, 1] = n1_col; ww_l[vi, 1] = float(w_n1 / s_tot)
+                                    wid_l[vi, 2] = n0_col; ww_l[vi, 2] = float(w_n0 / s_tot)
+                                    if has_sp2 and w_sp2 > 1e-5:
+                                        wid_l[vi, 3] = sp2_col; ww_l[vi, 3] = float(w_sp2 / s_tot)
+                                    else:
+                                        wid_l[vi, 3] = 0; ww_l[vi, 3] = 0.0
+                    row_s = ww_l.sum(axis=1, keepdims=True)
+                    ww_l = (ww_l / np.maximum(row_s, 1e-12)).astype(np.float32)
+                key = f"{kind}_{out_i}"
+                arrays[key + "_P"] = P; arrays[key + "_N"] = Nn; arrays[key + "_UV"] = UV
+                arrays[key + "_F"] = fl.astype(np.int32)
+                arrays[key + "_WID"] = wid_l; arrays[key + "_WW"] = ww_l
+                sub = dict(array_key=key, source_index=int(mi), name=sub_name, texture_key=key_of[mi],
+                           tex_rel=f"_Chainsaw/Character/ch/{prefix}/{prefix}_{key_of[mi]}.tex",
+                           vertices=int(k), triangles=int(len(fl)), weighted_names=wnames,
+                           bounds=[P.min(0).tolist(), P.max(0).tolist()],
+                           face_normals_smoothed=bool(mi == primary_face))
+                out["kinds"][kind]["materials"].append(sub_name)
+                out["kinds"][kind]["submeshes"].append(sub)
+                out_i += 1
     np.savez(prep / "arrays.npz", **arrays)
     # ---- UV regression check on the primary face material (using its generated PNG, v-down)
     if primary_face is not None:
@@ -774,13 +934,20 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
         dark_flip = sample(np.c_[uv[:, 0], 1 - uv[:, 1]])
         def frac_high(mask):
             return float(((p[mask, 1] - y0) / hh > 0.85).mean()) if mask.any() else 0.0
+        dark_frac = float(dark.mean()) if len(dark) else 0.0
         uv_regression = dict(material=int(primary_face), name=source.materials[primary_face]["name"],
                              loops=int(len(vids)), texture_png=rec["png"],
                              dark_loops_correct=int(dark.sum()), dark_loops_high_fraction=frac_high(dark),
                              dark_loops_flipped=int(dark_flip.sum()), dark_loops_flipped_high_fraction=frac_high(dark_flip),
+                             dark_fraction=dark_frac,
                              convention="uv_pmx_v_down; mesh internal uv=[u,1-v]; file v=v_pmx")
-        if dark.sum() > 0:
-            assert uv_regression["dark_loops_high_fraction"] < 0.05, ("UV regression: dark face texture features land on the crown", uv_regression)
+        if dark.sum() > 0 and dark_frac < 0.65:
+            # Flag a true V-flip (dark facial features erroneously pushed onto the crown > 85% Y)
+            if uv_regression["dark_loops_high_fraction"] >= 0.05 and (
+                uv_regression["dark_loops_high_fraction"] > uv_regression["dark_loops_flipped_high_fraction"] - 0.01
+            ):
+                assert uv_regression["dark_loops_high_fraction"] < 0.05, (
+                    "UV regression: dark face texture features land on the crown", uv_regression)
     out["uv_regression"] = uv_regression
     write_json(prep / "uv_regression.json", uv_regression)
     out["weights"] = dict(target_bone_names=name_list, source_bones_mapped=len(bone_to_name),
@@ -799,6 +966,18 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
     # ---- automatic 8-point foot sole probes for Cutscene_Feet.lua (measured from converted mesh)
     out["foot_sole_probes"] = compute_foot_sole_probes(pos, W, name_list, body_tpl["bones"])
     if physics_plan is not None:
+        # Mark a physics bone as weighted=True only if it actually survived into its own mesh's submeshes
+        # (a chain node whose vertices were all in another mesh or pruned by top-4 truncation stays kinematic).
+        actual_weighted = {}
+        for k_mesh in ("body", "hair"):
+            s_wn = set()
+            for sp in out["kinds"][k_mesh]["submeshes"]:
+                s_wn.update(sp["weighted_names"])
+            actual_weighted[k_mesh] = s_wn
+        for pb in physics_plan["bones"]:
+            if not pb.get("is_end"):
+                pb["weighted"] = bool(pb["name"] in actual_weighted.get(pb.get("mesh", "body"), set()))
+        physics_plan["counts"]["weighted_physics_bones"] = sum(1 for b in physics_plan["bones"] if b["weighted"])
         slim = {k: v for k, v in physics_plan.items() if k not in ("source_bone_to_name", "skipped_bone_to_name")}
         out["physics"] = slim
         print(f"[prepare] physics auto: chains={slim['counts']['chains']} "

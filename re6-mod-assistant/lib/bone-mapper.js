@@ -93,7 +93,7 @@ function compactKey(value) {
   return String(value ?? '')
     .normalize('NFKC')
     .toLowerCase()
-    .replace(/[\s_\-.·:：/\\|()（）\[\]【】{}<>《》,，、;；]+/gu, '')
+    .replace(/[\s_\-.+＋·:：/\\|()（）\[\]【】{}<>《》,，、;；]+/gu, '')
 }
 
 function addAlias(canonical, alias, label = 'alias', exact = false) {
@@ -389,7 +389,7 @@ function lookupDictionary(raw) {
 
 function detectSide(raw) {
   if (raw == null) return null
-  const low = String(raw).normalize('NFKC').trim().toLowerCase()
+  const low = String(raw).normalize('NFKC').trim().replace(/^[+＋]+/, '').toLowerCase()
   if (!low) return null
   if (low.startsWith('左')) return 'l'
   if (low.startsWith('右')) return 'r'

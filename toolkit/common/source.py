@@ -209,7 +209,7 @@ class SourceData:
             remap = np.full(len(self.v), -1, dtype=np.int64)
             remap[ix] = np.arange(len(ix))
             ids = self.ids[ix]; w = self.weights[ix]
-            hw = np.zeros(len(ix)); headw = np.zeros(len(ix))
+            hw = np.zeros(len(ix)); headw = np.zeros(len(ix)); headneckw = np.zeros(len(ix))
             for k in range(4):
                 for r in set(canon[b] for b, ww in zip(ids[:, k], w[:, k]) if ww > 0):
                     mask = np.array([canon[int(b)] == r and ww > 0 for b, ww in zip(ids[:, k], w[:, k])])
@@ -217,13 +217,18 @@ class SourceData:
                         hw[mask] += w[mask, k]
                     if r == "head":
                         headw[mask] += w[mask, k]
-            hw = np.clip(hw, 0, 1); headw = np.clip(headw, 0, 1)
+                    if r in ("head", "neck"):
+                        headneckw[mask] += w[mask, k]
+            hw = np.clip(hw, 0, 1); headw = np.clip(headw, 0, 1); headneckw = np.clip(headneckw, 0, 1)
             tri = remap[f]
             hand_tri_frac = float((hw[tri].mean(1) > 0.5).mean()) if len(tri) else 0.0
             head_tri_frac = float((headw[tri].mean(1) > 0.99).mean()) if len(tri) else 0.0
+            head_neck_tri_frac = float((headneckw[tri].mean(1) > 0.98).mean()) if len(tri) else 0.0
             stats.append(dict(index=mi, name=m["name"], tris=int(m["end"] - m["start"]),
                               hand_frac=float(hw.mean()), hand_min=float(hw.min()), hand_tri_frac=hand_tri_frac,
-                              head_frac=float(headw.mean()), head_min=float(headw.min()), head_tri_frac=head_tri_frac))
+                              head_frac=float(headw.mean()), head_min=float(headw.min()), head_tri_frac=head_tri_frac,
+                              head_neck_frac=float(headneckw.mean()), head_neck_min=float(headneckw.min()),
+                              head_neck_tri_frac=head_neck_tri_frac))
         self._material_stats = stats
         return stats
 
