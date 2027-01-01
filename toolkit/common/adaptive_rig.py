@@ -93,7 +93,7 @@ class AdaptiveRig:
     """Measures source joints and aligns arbitrary source geometry to a target skeleton."""
 
     def __init__(self, source, target: TargetRig, strategy: str = "fit_target",
-                 face_materials=None, shoulder_blend: bool = True):
+                 face_materials=None, shoulder_blend: bool = True, head_scale="none"):
         if strategy not in ("fit_target", "preserve_proportion"):
             raise ValueError(f"unknown strategy {strategy!r}")
         self.source = source
@@ -101,6 +101,7 @@ class AdaptiveRig:
         self.strategy = strategy
         self.face_materials = list(face_materials or [])
         self.shoulder_blend = shoulder_blend
+        self.head_scale_spec = head_scale
         if source.role_of_bone is None:
             raise RuntimeError("source has no bone preset")
         roles, unmapped = source.resolve_roles()
@@ -319,7 +320,42 @@ class AdaptiveRig:
             arm_drop_deg=drop, average_arm_drop_deg=avg_drop, pose=pose,
         )
 
-    # ------------------------------------------------------------------ source head anchor
+    # ------------------------------------------------------------------ source head anchor & scale
+    def _resolve_head_scale(self, s, head_mass):
+        """Return isotropic head scale multiplier k_head.
+
+        * 'none' / None: 1.0 (preserve raw source head-to-body ratio).
+        * float (e.g. 0.86): explicit isotropic multiplier clamped to [0.65, 1.35].
+        * 'auto': measure face/skull height vs target neck-to-ground height; if the source
+          is a chibi/large-head anime sculpt (face_h / target_head_y > 0.140, matching RE4R
+          Shu 0.138 / Tinsley 0.122 / Timeless 0.142), smoothly scale the head down
+          isotropically into [0.80, 1.00]. Already realistic/8-head models stay at 1.00.
+        """
+        spec = self.head_scale_spec
+        if spec is None or str(spec).lower() in ("none", "off", "raw"):
+            return 1.0
+        if str(spec).lower() != "auto":
+            val = float(spec)
+            if not (0.65 <= val <= 1.35):
+                raise ValueError(f"head_scale must be in [0.65, 1.35], got {val}")
+            return val
+        if self.face_materials:
+            ix = np.unique(np.concatenate([
+                self.source.faces[self.source.materials[mi]["start"]:self.source.materials[mi]["end"]]
+                for mi in self.face_materials
+            ]))
+        else:
+            ix = np.where(head_mass > 0.9)[0]
+        if len(ix) == 0:
+            return 1.0
+        face_h = float(self.source.v[ix, 1].max() - self.source.v[ix, 1].min()) * s
+        tgt_span = max(float(self.target.coords["head"][1] - self.target.ground_y), 0.5)
+        ratio = face_h / tgt_span
+        max_ratio = 0.140
+        if ratio <= max_ratio:
+            return 1.0
+        return float(np.clip(max_ratio / ratio, 0.80, 1.0))
+
     def source_head_anchor(self):
         """Match anchor semantics to the target: use face bbox centre only when the target
         also supplies a face_center (e.g. RE4R); otherwise align the head joint directly to
@@ -561,10 +597,12 @@ class AdaptiveRig:
         head_mass = self.masses.get("head", np.zeros(len(v)))
         src_anchor = self.source_head_anchor()
         tgt_anchor = self.target.head_anchor
-        head_translation = tgt_anchor - s * src_anchor
-        q_head = v * s + head_translation
+        k_head = self._resolve_head_scale(s, head_mass)
+        s_head = s * k_head
+        head_translation = tgt_anchor - s_head * src_anchor
+        q_head = v * s_head + head_translation
         pos += head_mass[:, None] * (q_head - base)
-        head_anchor_error = float(np.linalg.norm((src_anchor * s + head_translation) - tgt_anchor))
+        head_anchor_error = float(np.linalg.norm((src_anchor * s_head + head_translation) - tgt_anchor))
         # ---- automatic shoulder transition for blended cloth (weights only, no material names)
         shoulder = dict(vertices=0, max_shift=0.0, radius=0.0)
         if self.shoulder_blend:
@@ -606,6 +644,7 @@ class AdaptiveRig:
             dst_landmarks={k: [float(x) for x in v] for k, v in T.items()},
             head_anchor_src=[float(x) for x in src_anchor], head_anchor_dst=[float(x) for x in tgt_anchor],
             head_anchor_error=head_anchor_error, head_translation=[float(x) for x in head_translation],
+            head_scale=float(k_head), head_effective_scale=float(s_head),
             arms=arm_info, fingers=finger_info, shoulder_blend=shoulder,
             bounds=[[float(x) for x in pos.min(0)], [float(x) for x in pos.max(0)]],
         )

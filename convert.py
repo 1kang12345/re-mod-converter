@@ -51,6 +51,8 @@ def main(argv=None):
                     help="RE4R: LILTOON skin shadow tint (default pink = Timeless anti-dirty pale-pink shadow)")
     ap.add_argument("--cutscene-guard", action="store_true",
                     help="RE4R: also package the optional Cutscene Guard addon (Cutscene_Neck / Cutscene_Feet Lua)")
+    ap.add_argument("--head-scale", default="auto",
+                    help="RE4R: isotropic head scale ('auto' caps oversized anime heads to ~7.8-8.2 head ratio, 'none', or float)")
     args = ap.parse_args(argv)
     if args.game == "re6":
         from toolkit.re6.pipeline import run_pipeline
@@ -73,7 +75,7 @@ def main(argv=None):
                            samples=args.samples, shots=shots, installed_ini=args.installed_ini,
                            do_assistant=not args.no_assistant, render_only=args.render_only,
                            physics=args.physics, liltoon_shadow=args.liltoon_shadow,
-                           cutscene_guard=args.cutscene_guard)
+                           cutscene_guard=args.cutscene_guard, head_scale=args.head_scale)
         print(json.dumps({"game": "re4r", "zip": log.get("zip"), "sha256": log.get("zip_sha256"), "report": str(Path(args.out) / "reports" / "pipeline.json")}, ensure_ascii=False))
 
 

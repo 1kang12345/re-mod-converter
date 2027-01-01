@@ -366,6 +366,26 @@ class TestAdaptiveRigIntegration(unittest.TestCase):
                     self.assertGreater(along_mm, 3.0, f"{role} behind pivot: along={along_mm:.1f}mm")
                     self.assertLess(perp_mm, 5.0, f"{role} off-axis: perp={perp_mm:.1f}mm")
 
+    def test_auto_head_scale_caps_large_anime_head_isotropically(self):
+        tinfo_p = WAR_RE4R / "work/template_info.json"
+        if not tinfo_p.is_file():
+            self.skipTest("RE4R template_info fixture missing")
+        from toolkit.re4r.pipeline import build_target_from_template
+        tinfo = json.loads(tinfo_p.read_text("utf-8"))
+        target = build_target_from_template(tinfo)
+        rig_auto = AdaptiveRig(self.src4, target, strategy="fit_target",
+                               face_materials=self.parts4["groups"]["face"], head_scale="auto")
+        res_auto = rig_auto.transform()
+        k = res_auto.info["head_scale"]
+        self.assertGreaterEqual(k, 0.80)
+        self.assertLess(k, 0.90)  # Warfarin's 6.8-head chibi ratio is scaled down to ~7.8-head
+        # Head transform remains strictly isotropic (0 stretching -> no pointed chin)
+        face_mi = next(mi for mi in self.parts4["groups"]["face"] if self.src4.materials[mi]["name"] == "face")
+        fv = np.unique(self.src4.faces[self.src4.materials[face_mi]["start"]:self.src4.materials[face_mi]["end"]])
+        s_eff = res_auto.info["head_effective_scale"]
+        t = np.array(res_auto.info["head_translation"])
+        np.testing.assert_allclose(res_auto.pos[fv], self.src4.v[fv] * s_eff + t, atol=1e-4)
+
     def test_no_hardcoded_bone_indices_or_material_names(self):
         forbidden = ["sp[15]", "sp[22]", "sp[92]", "sp[93]", "sp[94]", "cloak_vertices", "mat9", "'gloves'", '"gloves"', "anchors = [0"]
         files = [p for p in (ROOT / "toolkit").rglob("*.py") if "tests" not in p.parts]

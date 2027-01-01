@@ -61,7 +61,7 @@ def run_pipeline(source_pmx, target_char, master_zip, out_dir, name=None, versio
                  strategy="fit_target", translucent="", reuse_export=False, reuse_templates=False,
                  skip_render=False, samples=32, shots=None, installed_ini=None, do_assistant=True,
                  author="Universal toolkit", render_only=False, physics="auto",
-                 liltoon_shadow="pink", cutscene_guard=False):
+                 liltoon_shadow="pink", cutscene_guard=False, head_scale="auto"):
     t0 = time.time()
     source_pmx = str(Path(source_pmx).resolve()); master_zip = str(Path(master_zip).resolve())
     out = ensure_dir(out_dir); work = ensure_dir(out / "work"); reports = ensure_dir(out / "reports")
@@ -127,7 +127,8 @@ def run_pipeline(source_pmx, target_char, master_zip, out_dir, name=None, versio
         for mi in range(len(src.materials)):
             strategies.setdefault(mi, "opaque")
         target = build_target_from_template(template_info)
-        rig = AdaptiveRig(src, target, strategy=strategy, face_materials=parts["groups"]["face"])
+        rig = AdaptiveRig(src, target, strategy=strategy, face_materials=parts["groups"]["face"],
+                          head_scale=head_scale)
         res = rig.transform()
         log["rig"] = res.info; log["rig"]["proportions"] = rig.proportions
         log["parts"] = dict(translucent={str(k): v for k, v in parts["translucent"].items()},
@@ -135,7 +136,8 @@ def run_pipeline(source_pmx, target_char, master_zip, out_dir, name=None, versio
                             groups={k: [src.materials[i]["name"] for i in v] for k, v in parts["groups"].items()},
                             hand_materials={str(k): v for k, v in parts["hand_materials"].items()})
         print(f"[re4r] posture={rig.proportions['pose']} drop={rig.proportions['average_arm_drop_deg']:.1f}deg "
-              f"strategy={strategy} scale={res.info['scale']:.5f} head_anchor_err={res.info['head_anchor_error']:.2e}", flush=True)
+              f"strategy={strategy} scale={res.info['scale']:.5f} head_scale={res.info['head_scale']:.3f} "
+              f"head_anchor_err={res.info['head_anchor_error']:.2e}", flush=True)
         # 5) prepare meshes + textures
         if prep.exists():
             shutil.rmtree(prep)
@@ -262,6 +264,8 @@ def main(argv=None):
                     help="RE4R LILTOON shadow tint preset (default pink = Timeless anti-dirty skin shadow)")
     ap.add_argument("--cutscene-guard", action="store_true",
                     help="RE4R: bundle optional Cutscene Guard addon (Cutscene_Neck / Cutscene_Feet Lua)")
+    ap.add_argument("--head-scale", default="auto",
+                    help="RE4R: isotropic head scale multiplier ('auto', 'none', or float in [0.65, 1.35])")
     args = ap.parse_args(argv)
     log = run_pipeline(args.source, args.target, args.master, args.out, name=args.name, version=args.version,
                        strategy=args.proportion, translucent=args.translucent, reuse_export=args.reuse_export,
@@ -269,7 +273,8 @@ def main(argv=None):
                        shots=[s.strip() for s in args.shots.split(",")] if args.shots else None,
                        installed_ini=args.installed_ini, do_assistant=not args.no_assistant,
                        render_only=args.render_only, physics=args.physics,
-                       liltoon_shadow=args.liltoon_shadow, cutscene_guard=args.cutscene_guard)
+                       liltoon_shadow=args.liltoon_shadow, cutscene_guard=args.cutscene_guard,
+                       head_scale=args.head_scale)
     print(json.dumps({"zip": log.get("zip"), "sha256": log.get("zip_sha256")}, ensure_ascii=False))
 
 
