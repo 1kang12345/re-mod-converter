@@ -40,11 +40,18 @@ def extract_zip(zip_path, dest):
 def build_target_from_template(template_info):
     p = {b["name"]: b["p"] for b in template_info["templates"]["body"]["bones"]}
     T = {"hips": p["Hip"], "spine_0": p["Spine_0"], "spine_1": p["Spine_1"], "neck": p["Neck_0"], "head": p["Head"]}
+    finger_map = [("thumb", "Thumb"), ("index", "IndexF"), ("middle", "MiddleF"),
+                  ("ring", "RingF"), ("little", "PinkyF")]
     for S, s in (("L", "l"), ("R", "r")):
         T[f"{s}_clavicle"] = p[f"{S}_Shoulder"]; T[f"{s}_humerus"] = p[f"{S}_UpperArm"]
         T[f"{s}_forearm"] = p[f"{S}_Forearm"]; T[f"{s}_wrist"] = p[f"{S}_Hand"]
         T[f"{s}_femur"] = p[f"{S}_Thigh"]; T[f"{s}_tibia"] = p[f"{S}_Shin"]
         T[f"{s}_ankle"] = p[f"{S}_Foot"]; T[f"{s}_ball"] = p[f"{S}_Toe"]
+        for fn, tn in finger_map:
+            for j in range(3):
+                bname = f"{S}_{tn}{j + 1}"
+                if bname in p:
+                    T[f"{s}_hand_{fn}_{j}"] = p[bname]
     return target_from_roles(T, face_center=template_info["face_center"], name="re4r:humanoid-template")
 
 

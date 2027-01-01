@@ -338,6 +338,34 @@ class TestAdaptiveRigIntegration(unittest.TestCase):
         placed_head = rig.landmarks["head"] * s + np.array(res.info["head_translation"])
         np.testing.assert_allclose(placed_head, tgt_no_fc.coords["head"], atol=1e-6)
 
+    def test_re4r_30_finger_pivots_aligned_in_front_of_joints(self):
+        """Every finger phalanx centroid must lie in front of its RE4R template joint pivot along
+        the finger axis so gripping animations curl fingers naturally instead of folding backwards."""
+        tinfo_p = WAR_RE4R / "work/template_info.json"
+        if not tinfo_p.is_file():
+            self.skipTest("RE4R template_info fixture missing")
+        from toolkit.re4r.pipeline import build_target_from_template
+        tinfo = json.loads(tinfo_p.read_text("utf-8"))
+        target = build_target_from_template(tinfo)
+        rig = AdaptiveRig(self.src4, target, strategy="fit_target", face_materials=self.parts4["groups"]["face"])
+        res = rig.transform()
+        self.assertEqual(len(res.info["fingers"]), 2)
+        self.assertEqual(sum(x["phalanges"] for x in res.info["fingers"]), 30)
+        T = target.coords
+        for side in ("l", "r"):
+            for fn in ("thumb", "index", "middle", "ring", "little"):
+                for j in range(3):
+                    role = f"{side}_hand_{fn}_{j}"
+                    m = res.masses[role]
+                    wc = (res.pos * m[:, None]).sum(0) / m.sum()
+                    tp = T[role]
+                    fdir = (T[f"{side}_hand_{fn}_{j + 1}"] - tp) if j < 2 else (tp - T[f"{side}_hand_{fn}_{j - 1}"])
+                    fdir = fdir / np.linalg.norm(fdir)
+                    along_mm = float((wc - tp) @ fdir * 1000.0)
+                    perp_mm = float(np.linalg.norm((wc - tp) - ((wc - tp) @ fdir) * fdir) * 1000.0)
+                    self.assertGreater(along_mm, 3.0, f"{role} behind pivot: along={along_mm:.1f}mm")
+                    self.assertLess(perp_mm, 5.0, f"{role} off-axis: perp={perp_mm:.1f}mm")
+
     def test_no_hardcoded_bone_indices_or_material_names(self):
         forbidden = ["sp[15]", "sp[22]", "sp[92]", "sp[93]", "sp[94]", "cloak_vertices", "mat9", "'gloves'", '"gloves"', "anchors = [0"]
         files = [p for p in (ROOT / "toolkit").rglob("*.py") if "tests" not in p.parts]

@@ -260,6 +260,37 @@ class AdaptiveRig:
         lm = {k: (np.array(bones[i]["p"], dtype=np.float64) if i is not None else None) for k, i in idx.items()}
         lm["l_tip"] = self._finger_tip["l"]
         lm["r_tip"] = self._finger_tip["r"]
+        # per-finger joint positions & optional distal tip bones (used when target supplies 30 finger pivots)
+        self.finger_landmarks = {}
+        self.finger_tips = {}
+        for side in ("l", "r"):
+            fdict = {}
+            for finger in FINGERS:
+                jpos = {}
+                jidx = {}
+                for j in range(3):
+                    role = f"{side}_hand_{finger}_{j}"
+                    cands = [(i, float(bones[i].get("mass", 0.0)), src.role_method[i] == "direct")
+                             for i in range(len(bones)) if canonical_role(self.raw_roles[i]) == role]
+                    if not cands:
+                        continue
+                    # prefer direct-mapped joint bone over folded tip helpers
+                    cands.sort(key=lambda t: (-int(t[2]), -t[1]))
+                    bi = cands[0][0]
+                    jidx[j] = bi
+                    jpos[j] = np.array(bones[bi]["p"], dtype=np.float64)
+                if len(jpos) == 3:
+                    fdict[finger] = jpos
+                    # check for explicit distal tip child bone (e.g. MMD '…先')
+                    tip_cands = [i for i in range(len(bones))
+                                 if bones[i]["parent"] == jidx[2]
+                                 and float(np.linalg.norm(np.array(bones[i]["p"], dtype=np.float64) - jpos[2])) > 1e-4]
+                    if tip_cands:
+                        tip_cands.sort(key=lambda i: -float(bones[i].get("mass", 0.0)))
+                        self.finger_tips[(side, finger)] = np.array(bones[tip_cands[0]]["p"], dtype=np.float64)
+                    else:
+                        self.finger_tips[(side, finger)] = jpos[2] + (jpos[2] - jpos[1]) * 0.75
+            self.finger_landmarks[side] = fdict
         return lm
 
     def _measure_proportions(self):
@@ -398,6 +429,97 @@ class AdaptiveRig:
             nout = normalize_rows(n @ np.linalg.inv(M).T)
         return out, nout
 
+    def _frame_from_axes(self, primary, hint, fallback_hint):
+        ux = primary / max(float(np.linalg.norm(primary)), 1e-12)
+        uz_raw = hint - float(hint @ ux) * ux
+        if float(np.linalg.norm(uz_raw)) < 1e-3:
+            uz_raw = fallback_hint - float(fallback_hint @ ux) * ux
+        if float(np.linalg.norm(uz_raw)) < 1e-6:
+            alt = np.array([0.0, 1.0, 0.0]) if abs(ux[1]) < 0.9 else np.array([1.0, 0.0, 0.0])
+            uz_raw = alt - float(alt @ ux) * ux
+        uz = uz_raw / float(np.linalg.norm(uz_raw))
+        uy = np.cross(uz, ux)
+        return ux, uy, uz
+
+    def _align_hand_and_fingers(self, side, v, n, base, pos, normals, s):
+        """Align palm and all 15 finger phalanges per side directly to target finger pivots.
+
+        Prevents short-handed source models from placing finger vertices behind RE4R joint pivots
+        (which causes fingers to curl backwards into crumpled claws when gripping weapons).
+        Returns summary dict if finger alignment ran, or None if target/source lack finger pivots.
+        """
+        T = self.target.coords
+        src_f = self.finger_landmarks.get(side, {})
+        req_knuckles = ("index", "middle", "ring", "little")
+        if not all(f in src_f and f"{side}_hand_{f}_0" in T for f in req_knuckles):
+            return None
+        c = self.landmarks[f"{side}_wrist"]
+        C = T[f"{side}_wrist"]
+        src_mcp = np.mean([src_f[f][0] for f in req_knuckles], axis=0)
+        dst_mcp = np.mean([T[f"{side}_hand_{f}_0"] for f in req_knuckles], axis=0)
+        src_span = src_f["index"][0] - src_f["little"][0]
+        dst_span = T[f"{side}_hand_index_0"] - T[f"{side}_hand_little_0"]
+        if float(np.linalg.norm(src_mcp - c)) < 1e-6 or float(np.linalg.norm(src_span)) < 1e-6:
+            return None
+        u_p = (src_mcp - c) / float(np.linalg.norm(src_mcp - c))
+        U_p = (dst_mcp - C) / float(np.linalg.norm(dst_mcp - C))
+        u_w_raw = src_span - float(src_span @ u_p) * u_p
+        U_w_raw = dst_span - float(dst_span @ U_p) * U_p
+        u_w = u_w_raw / max(float(np.linalg.norm(u_w_raw)), 1e-12)
+        U_w = U_w_raw / max(float(np.linalg.norm(U_w_raw)), 1e-12)
+        u_n = np.cross(u_p, u_w)
+        U_n = np.cross(U_p, U_w)
+        s_len = float(np.linalg.norm(dst_mcp - C) / np.linalg.norm(src_mcp - c))
+        s_wid = float(np.linalg.norm(dst_span) / np.linalg.norm(src_span))
+        s_thk = float(np.clip(0.5 * (s_len + s_wid), 0.75 * s, 1.55 * s))
+        M_palm = np.column_stack([U_p * s_len, U_w * s_wid, U_n * s_thk]) @ np.column_stack([u_p, u_w, u_n]).T
+        q_palm = (v - c) @ M_palm.T + C
+        nq_palm = normalize_rows(n @ np.linalg.inv(M_palm).T)
+
+        aligned_roles = set()
+        phalanx_count = 0
+        for finger in FINGERS:
+            if finger not in src_f:
+                continue
+            for j in range(3):
+                role = f"{side}_hand_{finger}_{j}"
+                m_fj = self.masses.get(role)
+                if m_fj is None or role not in T:
+                    continue
+                a = src_f[finger][j]
+                A = T[role]
+                if j < 2 and f"{side}_hand_{finger}_{j + 1}" in T:
+                    b = src_f[finger][j + 1]
+                    B = T[f"{side}_hand_{finger}_{j + 1}"]
+                else:
+                    b = self.finger_tips[(side, finger)]
+                    prev_src = max(float(np.linalg.norm(a - src_f[finger][1])), 1e-6)
+                    prev_dst_vec = A - T[f"{side}_hand_{finger}_{j - 1}"]
+                    ratio = float(np.clip(np.linalg.norm(b - a) / prev_src, 0.55, 1.25))
+                    B = A + prev_dst_vec * ratio
+                src_seg = b - a
+                dst_seg = B - A
+                if float(np.linalg.norm(src_seg)) < 1e-6 or float(np.linalg.norm(dst_seg)) < 1e-6:
+                    continue
+                ux, uy, uz = self._frame_from_axes(src_seg, u_n, u_w)
+                Ux, Uy, Uz = self._frame_from_axes(dst_seg, U_n, U_w)
+                s_fj = float(np.linalg.norm(dst_seg) / np.linalg.norm(src_seg))
+                M_fj = np.column_stack([Ux * s_fj, Uy * s_thk, Uz * s_thk]) @ np.column_stack([ux, uy, uz]).T
+                q_fj = (v - a) @ M_fj.T + A
+                nq_fj = normalize_rows(n @ np.linalg.inv(M_fj).T)
+                pos += m_fj[:, None] * (q_fj - base)
+                normals += m_fj[:, None] * (nq_fj - n)
+                aligned_roles.add(role)
+                phalanx_count += 1
+
+        # Wrist + any unaligned hand roles receive the palm transform (exact partition of unity)
+        m_rem = self.mass_sum(lambda r, side=side, done=aligned_roles:
+                              (r == f"{side}_wrist" or r.startswith(f"{side}_hand_")) and r not in done)
+        pos += m_rem[:, None] * (q_palm - base)
+        normals += m_rem[:, None] * (nq_palm - n)
+        return dict(side=side, phalanges=phalanx_count, palm_len_ratio=s_len / s,
+                    palm_wid_ratio=s_wid / s, palm_thk_ratio=s_thk / s)
+
     def transform(self):
         src = self.source; v = src.v; n = src.n; L = self.landmarks; T = self.target.coords
         if self.strategy == "fit_target":
@@ -410,6 +532,7 @@ class AdaptiveRig:
         normals = n.copy()
         hand_mass = np.zeros(len(v)); lower_mass = np.zeros(len(v)); upper_mass = np.zeros(len(v))
         arm_info = []
+        finger_info = []
         for side in ("l", "r"):
             a, b, c = L[f"{side}_humerus"], L[f"{side}_forearm"], L[f"{side}_wrist"]
             A, B, C = T[f"{side}_humerus"], T[f"{side}_forearm"], T[f"{side}_wrist"]
@@ -417,10 +540,17 @@ class AdaptiveRig:
             m_up = self.masses.get(f"{side}_humerus", np.zeros(len(v)))
             m_lo = self.masses.get(f"{side}_forearm", np.zeros(len(v)))
             m_hand = self.mass_sum(lambda r, side=side: r == f"{side}_wrist" or r.startswith(f"{side}_hand_"))
-            for m, a0, b0, A0, B0, hand in [(m_up, a, b, A, B, False), (m_lo, b, c, B, C, False), (m_hand, b, c, B, C, True)]:
+            for m, a0, b0, A0, B0, hand in [(m_up, a, b, A, B, False), (m_lo, b, c, B, C, False)]:
                 q, nq = self._segment(v, n, a0, b0, A0, B0, s, hand)
                 pos += m[:, None] * (q - base)
                 normals += m[:, None] * (nq - n)
+            fres = self._align_hand_and_fingers(side, v, n, base, pos, normals, s)
+            if fres is None:
+                q, nq = self._segment(v, n, b, c, B, C, s, True)
+                pos += m_hand[:, None] * (q - base)
+                normals += m_hand[:, None] * (nq - n)
+            else:
+                finger_info.append(fres)
             upper_mass += m_up; lower_mass += m_lo; hand_mass += m_hand
             arm_info.append(dict(side=side, src_joints=[a.tolist(), b.tolist(), c.tolist()],
                                  dst_joints=[A.tolist(), B.tolist(), C.tolist()],
@@ -476,7 +606,7 @@ class AdaptiveRig:
             dst_landmarks={k: [float(x) for x in v] for k, v in T.items()},
             head_anchor_src=[float(x) for x in src_anchor], head_anchor_dst=[float(x) for x in tgt_anchor],
             head_anchor_error=head_anchor_error, head_translation=[float(x) for x in head_translation],
-            arms=arm_info, shoulder_blend=shoulder,
+            arms=arm_info, fingers=finger_info, shoulder_blend=shoulder,
             bounds=[[float(x) for x in pos.min(0)], [float(x) for x in pos.max(0)]],
         )
         return RigResult(pos=pos, normals=normals, base=base, head_mass=head_mass, masses=self.masses,
