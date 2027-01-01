@@ -1,7 +1,7 @@
 import zipfile, hashlib, json, re, os
 from pathlib import Path
 from collections import Counter, defaultdict
-ROOT=Path(r'D:\Documents\Warfarin_RE4R_Leon')
+ROOT=Path(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE4R_Leon')
 ZIP=ROOT/'dist/Warfarin_RE4R_Leon_v0.1_RC1.zip'
 INSTALLED=Path(r'D:\Games\生化危机mod\Games\RE4R\installed.ini')
 MODS_DIR=Path(r'D:\Games\生化危机mod\Games\RE4R\Mods')

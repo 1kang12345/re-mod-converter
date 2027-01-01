@@ -23,7 +23,7 @@ gf.read_string = _read_string
 fmesh.read_string = _read_string
 fmdf.read_string = _read_string
 
-ROOT = Path(r'D:\Documents\Warfarin_RE4R_Leon')
+ROOT = Path(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE4R_Leon')
 SHU = ROOT / 'ref' / 'shu' / 'Shu-Arknights'
 LIL = ROOT / 'ref' / 'shu' / 'Shu-Arknights (LILTOON)'
 

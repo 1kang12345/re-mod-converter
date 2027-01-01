@@ -5,7 +5,7 @@ import addon_utils
 addon_utils.enable('bl_ext.user_default.mmd_tools', default_set=True)
 from bl_ext.user_default.mmd_tools.core import pmx
 import numpy as np
-ROOT=Path(r'D:\Documents\Warfarin_RE4R_Leon')
+ROOT=Path(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE4R_Leon')
 src=Path(r'D:\re6test\warfarin\extracted\Warfarin\Warfarin.pmx')
 p=pmx.load(str(src))
 print('name',repr(p.name),repr(p.name_e),'counts',len(p.vertices),len(p.faces),len(p.bones),len(p.materials),len(p.textures))
@@ -21,7 +21,7 @@ for i,m in enumerate(p.materials):
     face_start += m.vertex_count//3
 (ROOT/'meta'/'warfarin_pmx_clean.json').write_text(json.dumps(out,ensure_ascii=False,indent=2),'utf8')
 # Verify npz from previous RE6 source extraction still aligns by counts and checksum
-s=np.load(r'D:\Documents\Warfarin_RE6_Leon\build\source.npz')
+s=np.load(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE6_Leon\build\source.npz')
 print('npz', {k:s[k].shape for k in s.files})
 v=np.array([x.co for x in p.vertices])
 print('pmx bounds',v.min(0),v.max(0),'npz bounds',np.min(s['v'],0),np.max(s['v'],0))

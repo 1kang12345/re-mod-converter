@@ -23,7 +23,7 @@ def safe_read_unicode_string(fo):
         bs.extend(w)
     return bs.decode('utf-16le').replace('\x00','')
 fm.read_unicode_string = safe_read_unicode_string
-ROOT=Path(r'D:\Documents\Warfarin_RE4R_Leon')
+ROOT=Path(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE4R_Leon')
 p=ROOT/'work/mdf_out/base_body.mdf2.32'
 print('checking',p,p.stat().st_size)
 try:

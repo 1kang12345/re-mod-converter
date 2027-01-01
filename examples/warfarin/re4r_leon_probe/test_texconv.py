@@ -4,7 +4,7 @@ sys.path.insert(0, r'D:\tools\blender\portable\scripts\addons')
 from Modding_Toolkit.core import texconv_native as tcn
 from RE_Mesh_Editor.modules.tex.re_tex_utils import DDSToTex
 from RE_Mesh_Editor.modules.tex.file_re_tex import RE_TexFile
-ROOT=Path(r'D:\Documents\Warfarin_RE4R_Leon')
+ROOT=Path(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE4R_Leon')
 out=ROOT/'work'/'tex_test'; out.mkdir(parents=True,exist_ok=True)
 src=Path(r'D:\re6test\warfarin\extracted\Warfarin\textures\FF • bow_Base_color.png')
 try:

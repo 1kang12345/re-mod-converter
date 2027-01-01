@@ -1,7 +1,7 @@
 import json, shutil, hashlib
 from pathlib import Path
 from PIL import Image
-ROOT=Path(r'D:\Documents\Warfarin_RE4R_Leon')
+ROOT=Path(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE4R_Leon')
 SRC=Path(r'D:\re6test\warfarin\extracted\Warfarin')
 pmx=json.loads((ROOT/'meta/pmx_node_clean.json').read_text('utf-8'))
 out=ROOT/'work/tex_png'; out.mkdir(parents=True,exist_ok=True)

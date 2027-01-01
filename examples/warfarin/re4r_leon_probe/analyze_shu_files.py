@@ -1,7 +1,7 @@
 import hashlib, json
 from pathlib import Path
 from collections import defaultdict
-ROOT=Path(r'D:\Documents\Warfarin_RE4R_Leon')
+ROOT=Path(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE4R_Leon')
 for top in ['Shu-Arknights','Shu-Arknights (LILTOON)']:
     b=ROOT/'ref/shu'/top
     groups=defaultdict(list)

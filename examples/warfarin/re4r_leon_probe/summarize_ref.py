@@ -1,6 +1,6 @@
 import json, sys
 from pathlib import Path
-ROOT=Path(r'D:\Documents\Warfarin_RE4R_Leon')
+ROOT=Path(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE4R_Leon')
 d=json.loads((ROOT/'meta/shu_structure.json').read_text('utf-8'))
 def p(*a): print(*a)
 p('files',d['fileCount'])

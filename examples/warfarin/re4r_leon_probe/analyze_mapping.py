@@ -1,9 +1,9 @@
 import json, numpy as np
 from pathlib import Path
-ROOT=Path(r'D:\Documents\Warfarin_RE4R_Leon')
-s=np.load(r'D:\Documents\Warfarin_RE6_Leon\build\source.npz')
+ROOT=Path(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE4R_Leon')
+s=np.load(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE6_Leon\build\source.npz')
 v,n,uv,f,ids,w=[s[k] for k in ('v','n','uv','faces','ids','weights')]
-src=json.loads(Path(r'D:\Documents\Warfarin_RE6_Leon\reports\source.json').read_text('utf-8'))
+src=json.loads(Path(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE6_Leon\reports\source.json').read_text('utf-8'))
 pmx=json.loads((ROOT/'meta/pmx_node_clean.json').read_text('utf-8'))
 mp=json.loads((ROOT/'meta/warfarin_to_re4r_bone_map.json').read_text('utf-8'))
 shu=json.loads((ROOT/'meta/shu_structure.json').read_text('utf-8'))

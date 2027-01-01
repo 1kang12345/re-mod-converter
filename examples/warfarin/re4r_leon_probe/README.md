@@ -14,6 +14,6 @@
 | 回读 / 审计 / 预览 | `audit_readback.py`（Blender）、`final_zip_audit.py`、`render_previews.py`（Blender） | 最终 ZIP 回读审计、`.tex` 解码往返、按回读模型 + 解码贴图渲染预览 |
 | 辅助 | `run_cli.mjs` | 调用本仓库 `re6-mod-assistant/cli.mjs` 的小包装 |
 
-`run_cli.mjs` 与 `dump_pmx_node.mjs` 已改为相对路径引用本仓库的 `re6-mod-assistant`；其余脚本仍引用本机路径（`D:\Documents\Warfarin_RE4R_Leon\...`、`D:\tools\blender\portable\scripts\addons` 下的 `RE_Mesh_Editor` / `Modding_Toolkit`、`D:\re6test\warfarin\...` 等）。
+`run_cli.mjs` 与 `dump_pmx_node.mjs` 已改为相对路径引用本仓库的 `re6-mod-assistant`；其余脚本仍引用本机路径（`D:\Documents\re-mod-workspace\projects\Warfarin_RE4R_Leon\...`、`D:\tools\blender\portable\scripts\addons` 下的 `RE_Mesh_Editor` / `Modding_Toolkit`、`D:\re6test\warfarin\...` 等）。
 
 路线说明、当前状态与约束见 [`../../../docs/RE4R_PIPELINE.md`](../../../docs/RE4R_PIPELINE.md)。

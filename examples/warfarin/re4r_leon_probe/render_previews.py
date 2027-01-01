@@ -6,7 +6,7 @@ from pathlib import Path
 import bpy
 from mathutils import Vector, Matrix
 
-ROOT=Path(r'D:\Documents\Warfarin_RE4R_Leon')
+ROOT=Path(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE4R_Leon')
 BLEND=ROOT/'work/Warfarin_RE4R_Leon_readback.blend'
 OUT=ROOT/'compare'; OUT.mkdir(parents=True,exist_ok=True)
 

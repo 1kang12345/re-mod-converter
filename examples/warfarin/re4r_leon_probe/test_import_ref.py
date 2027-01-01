@@ -16,7 +16,7 @@ gf.read_string=_read_string; fmesh.read_string=_read_string; fmdf.read_string=_r
 import bpy, numpy as np
 from RE_Mesh_Editor.modules.mesh.blender_re_mesh import importREMeshFile
 print('start')
-ROOT=Path(r'D:\Documents\Warfarin_RE4R_Leon')
+ROOT=Path(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE4R_Leon')
 mesh=ROOT/'ref/shu/Shu-Arknights/natives/STM/_Chainsaw/Character/ch/cha0/cha000/00/cha000_00.mesh.221108797'
 mdf=ROOT/'ref/shu/Shu-Arknights/natives/STM/_Chainsaw/Character/ch/cha0/cha000/00/cha000_00.mdf2.32'
 opts={"clearScene":True,"createCollections":True,"loadMaterials":False,"loadMDFData":False,"loadShellFur":False,"loadUnusedTextures":False,"loadUnusedProps":False,"useBackfaceCulling":False,"reloadCachedTextures":False,"mdfPath":str(mdf),"importAllLODs":False,"importBlendShapes":False,"rotate90":True,"mergeArmature":"","importArmatureOnly":False,"mergeGroups":False,"importShadowMeshes":False,"importOcclusionMeshes":False,"importBoundingBoxes":False}

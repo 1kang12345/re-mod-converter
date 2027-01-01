@@ -1,12 +1,12 @@
 """Build Warfarin RE4R body/face/hair meshes from the PMX source using the Shu-Arknights rig template.
 Runs inside Blender 4.3.2 headless (needs addon modules only; no operator/console toggle).
-All outputs stay under D:\Documents\Warfarin_RE4R_Leon.
+All outputs stay under D:\Documents\re-mod-workspace\projects\Warfarin_RE4R_Leon.
 """
 import sys, os, json, math, hashlib, shutil, traceback
 from pathlib import Path
 import numpy as np
 
-ROOT = Path(r'D:\Documents\Warfarin_RE4R_Leon')
+ROOT = Path(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE4R_Leon')
 sys.path.insert(0, r'D:\tools\blender\portable\scripts\addons')
 from RE_Mesh_Editor.modules import gen_functions as gf
 from RE_Mesh_Editor.modules.mesh import file_re_mesh as fmesh
@@ -163,12 +163,12 @@ def compute_tangents_i8(P, N, UV, F):
     return out, float(np.mean(sign>0))
 
 def load_source():
-    s = np.load(r'D:\Documents\Warfarin_RE6_Leon\build\source.npz')
+    s = np.load(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE6_Leon\build\source.npz')
     v = s['v'].astype(np.float64); n = s['n'].astype(np.float64); uv = s['uv'].astype(np.float64)
     faces = s['faces'].astype(np.int64); ids = s['ids'].astype(np.int64); w = s['weights'].astype(np.float64)
     assert v.shape == (51645,3) and faces.shape == (62026,3) and ids.shape == (51645,4)
     assert np.allclose(w.sum(1),1.0,atol=1e-6) and w.min()>=0
-    src_json = json.loads(Path(r'D:\Documents\Warfarin_RE6_Leon\reports\source.json').read_text('utf-8'))
+    src_json = json.loads(Path(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE6_Leon\reports\source.json').read_text('utf-8'))
     pmx = json.loads((ROOT/'meta/pmx_node_clean.json').read_text('utf-8'))
     mp = json.loads((ROOT/'meta/warfarin_to_re4r_bone_map.json').read_text('utf-8'))
     assert len(pmx['bones']) == 268 == len(src_json['bones'])

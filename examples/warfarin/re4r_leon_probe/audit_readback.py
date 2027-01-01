@@ -2,7 +2,7 @@
 import sys, os, json, hashlib, shutil, traceback, builtins
 from pathlib import Path
 import numpy as np
-ROOT=Path(r'D:\Documents\Warfarin_RE4R_Leon')
+ROOT=Path(r'D:\Documents\re-mod-workspace\projects\Warfarin_RE4R_Leon')
 sys.path.insert(0, r'D:\tools\blender\portable\scripts\addons')
 from RE_Mesh_Editor.modules import gen_functions as gf
 from RE_Mesh_Editor.modules.mesh import file_re_mesh as fmesh
