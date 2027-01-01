@@ -340,6 +340,28 @@ class TestUniversalHardening(unittest.TestCase):
         self.assertNotIn(1, skipped)   # base face kept
         self.assertIn(2, skipped)      # transparent 表情 decal skipped
 
+    def test_foot_sole_probes_rejects_high_stray_cloth_outliers(self):
+        tmpl_bones = [
+            {"name": "L_Foot", "p": [0.10, 0.12, 0.00]},
+            {"name": "L_Toe", "p": [0.10, 0.04, 0.11]},
+            {"name": "R_Foot", "p": [-0.10, 0.12, 0.00]},
+            {"name": "R_Toe", "p": [-0.10, 0.04, 0.11]},
+        ]
+        bone_names = ["L_Foot", "L_Toe", "R_Foot", "R_Toe"]
+        # L_Toe only has a stray ribbon vertex at hip height (y=0.72 -> +0.68m above L_Toe!)
+        verts = np.array([
+            [0.10, 0.00, -0.05], [0.10, 0.002, 0.02],  # L_Foot valid
+            [0.05, 0.72, 0.22],                         # L_Toe stray ribbon outlier!
+            [-0.10, 0.00, -0.05], [-0.10, 0.002, 0.02], # R_Foot valid
+            [-0.10, 0.00, 0.12], [-0.10, 0.001, 0.19],  # R_Toe valid
+        ], dtype=np.float64)
+        W = np.zeros((len(verts), 4), dtype=np.float64)
+        W[0:2, 0] = 1.0; W[2:3, 1] = 1.0; W[3:5, 2] = 1.0; W[5:7, 3] = 1.0
+        res = cutscene_guard.compute_foot_sole_probes(verts, W, bone_names, tmpl_bones)
+        # L_Toe must fall back to safe default (negative Y below toe bone, NOT +0.68!)
+        self.assertLess(res["probes"]["L"]["toe"][0][1], 0.0)
+        self.assertEqual(res["measured_sides"], 1)  # R measured cleanly, L toe fell back safely
+
 
 if __name__ == "__main__":
     unittest.main()
