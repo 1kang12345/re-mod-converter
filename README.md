@@ -14,7 +14,7 @@
 | 层 | 位置 | 作用 | 状态 |
 |---|---|---|---|
 | 只读规划层 | `re6-mod-assistant/` | 体检 PMX / 语音 → X→Y 骨骼预映射 → 生成方案与映射预设 → 候选包离线校验（CLI + MCP stdio，零依赖） | ✅ 通用，已测试 |
-| 转换执行层 | `toolkit/` | 与模型无关的转换模块：源导出、部署 / 恢复；图集、绑定、打包的通用化进行中 | 🚧 建设中 |
+| 转换执行层 | `toolkit/` + `convert.py` | 体型自适应通用转换器（RE6 48 骨+独立 17 骨手+动态图集；RE4R 30 指骨+LILTOON+UV 修正；通用源导出与部署/恢复） | ✅ 通用，已双体型验证 |
 | 样例 | `examples/` | 用真实模型验证整条流程的参考实现，只作样例（见 `examples/README.md`） | 已验证 |
 
 ## 通用流程
@@ -52,10 +52,14 @@ node --test test/assistant.test.mjs
 
 MCP stdio server：`node mcp-server.mjs`（暴露 `mod_assistant` 与兼容别名 `re6_mod`）。
 
-### 2. 通用转换模块（`toolkit`）
+### 2. 通用转换器与模块（`convert.py` + `toolkit`）
 
 ```powershell
-# 源数据导出（Blender + MMD Tools）：任意 PMX → source.npz / source.json
+# 统一 CLI：任意 PMX → RE4R（里昂等）或 RE6（雪莉等），支持 fit_target / preserve_proportion 体型策略
+python convert.py --game re4r --source "<model.pmx>" --target leon   --master "<RE4R参考包.zip>" --out "<输出目录>"
+python convert.py --game re6  --source "<model.pmx>" --target sherry --master "<RE6母版.zip>"   --out "<输出目录>" --stock-arc-dir "<原版DX9目录>"
+
+# 单独源数据导出（Blender + MMD Tools）：任意 PMX → source.npz / source.json
 blender -b --python-exit-code 1 -P toolkit/re6/source_export.py -- "<model.pmx>" "<out_dir>"
 
 # 通用 RE6 部署 / 恢复：任意 <Top>/nativePC/arc/DX9/*.arc 结构的 MOD ZIP
@@ -63,8 +67,8 @@ python -m toolkit.re6.deploy "<mod.zip>" status  --game "<RE6 游戏根目录>"
 python -m toolkit.re6.deploy "<mod.zip>" install --game "<RE6 游戏根目录>"
 python -m toolkit.re6.deploy "<mod.zip>" restore --game "<RE6 游戏根目录>"
 
-# 运行 toolkit 测试
-python -m unittest discover -s toolkit/tests -t .
+# 运行 toolkit 全部单元测试（deploy + universal）
+python -m unittest discover -s toolkit/tests -t . -v
 ```
 
 > `install` / `restore` 是唯一会写入游戏目录的命令（`--game` 也可用环境变量 `RE6_GAME_DIR`）；会拒绝在游戏 / 管理器运行时操作，首次安装自动备份原文件，装后逐个哈希校验，失败自动回滚。
@@ -73,17 +77,20 @@ python -m unittest discover -s toolkit/tests -t .
 
 ```
 .
+├─ convert.py                  # 统一通用转换 CLI（RE6 / RE4R，体型自适应）
 ├─ re6-mod-assistant/          # 只读体检 / 规划 / 骨骼预映射 / 离线校验（Node.js ≥18，零依赖）
 │                                CLI + MCP stdio server + DSH 宿主薄包装
 ├─ toolkit/                    # 通用转换执行层
-│  ├─ re6/deploy.py            #   通用 RE6 部署 / 恢复（任意标准布局 MOD ZIP）
-│  ├─ re6/source_export.py     #   通用 PMX 源数据导出（Blender + MMD Tools）
-│  └─ tests/                   #   unittest（部署逻辑 13 项）
+│  ├─ common/                  #   体型自适应骨架引擎（adaptive_rig）、源解析、通用 IO
+│  ├─ re6/                     #   通用 RE6 管线（source_export / MaxRects atlas / 48骨+17骨手 bind / package / readback / deploy）
+│  ├─ re4r/                    #   通用 RE4R 管线（30指骨直映 / UV 修正写出 / BC7贴图 / Base+LILTOON MDF / Fluffy 打包与回读）
+│  └─ tests/                   #   unittest（部署 13 项 + 通用引擎 19 项）
 ├─ docs/
 │  ├─ PIPELINE.md              # 通用流程、各阶段输入输出与原则
 │  ├─ CONVERSION_SPEC.md       # 转换工程配置（conversion profile）设计
 │  ├─ RE6_PIPELINE.md          # RE6（MT Framework / ARC）路线
 │  ├─ RE4R_PIPELINE.md         # RE4R（RE Engine / Fluffy）路线
+│  ├─ UV_BUG_ANALYSIS.md       # RE4R UV 翻转 Bug 根因与回归测试说明
 │  └─ RE6_MOD_GUARDRAILS.md    # RE6 MOD 制作守则（范围控制与验收门槛）
 ├─ examples/                   # 真实模型样例（仅作验证，不是工具本体）
 ├─ LICENSE

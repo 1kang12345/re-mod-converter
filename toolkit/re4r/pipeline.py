@@ -1,0 +1,226 @@
+"""Universal RE4R pipeline CLI: source_export -> assistant preset -> adaptive rig -> mesh/mdf/texture
+generation (Blender) -> Fluffy main + LIL_TOON addon staging -> readback/render -> ZIP audit.
+
+Usage:
+  python -m toolkit.re4r.pipeline --source <model.pmx> --target <character> --master <master.zip> --out <dir>
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import time
+import zipfile
+from pathlib import Path
+
+from ..assistant import make_plan, verify_package
+from ..common.adaptive_rig import AdaptiveRig, classify_parts, target_from_roles
+from ..common.io_utils import ROOT, ensure_dir, run_blender, sha256_file, write_json
+from ..common.source import SourceData
+from ..re6.pipeline import parse_translucent_overrides
+from .package import audit_zip, find_master_components, stage_package, zip_package
+from .prepare import prepare_re4r, sanitize_key
+
+SLOT_BY_TARGET = {"leon": "cha0", "ashley": "cha1", "luis": "cha2", "ada": "cha3",
+                  "krauser": "cha4", "hunk": "cha5", "wesker": "cha6"}
+
+
+def extract_zip(zip_path, dest):
+    dest = ensure_dir(dest)
+    with zipfile.ZipFile(zip_path) as z:
+        for n in z.namelist():
+            if n.endswith("/"):
+                continue
+            p = dest / n
+            p.parent.mkdir(parents=True, exist_ok=True)
+            if not p.is_file() or p.stat().st_size != z.getinfo(n).file_size:
+                p.write_bytes(z.read(n))
+    return dest
+
+
+def build_target_from_template(template_info):
+    p = {b["name"]: b["p"] for b in template_info["templates"]["body"]["bones"]}
+    T = {"hips": p["Hip"], "spine_0": p["Spine_0"], "spine_1": p["Spine_1"], "neck": p["Neck_0"], "head": p["Head"]}
+    for S, s in (("L", "l"), ("R", "r")):
+        T[f"{s}_clavicle"] = p[f"{S}_Shoulder"]; T[f"{s}_humerus"] = p[f"{S}_UpperArm"]
+        T[f"{s}_forearm"] = p[f"{S}_Forearm"]; T[f"{s}_wrist"] = p[f"{S}_Hand"]
+        T[f"{s}_femur"] = p[f"{S}_Thigh"]; T[f"{s}_tibia"] = p[f"{S}_Shin"]
+        T[f"{s}_ankle"] = p[f"{S}_Foot"]; T[f"{s}_ball"] = p[f"{S}_Toe"]
+    return target_from_roles(T, face_center=template_info["face_center"], name="re4r:humanoid-template")
+
+
+def run_pipeline(source_pmx, target_char, master_zip, out_dir, name=None, version="0.2-RC2",
+                 strategy="fit_target", translucent="", reuse_export=False, reuse_templates=False,
+                 skip_render=False, samples=32, shots=None, installed_ini=None, do_assistant=True,
+                 author="Universal toolkit", render_only=False):
+    t0 = time.time()
+    source_pmx = str(Path(source_pmx).resolve()); master_zip = str(Path(master_zip).resolve())
+    out = ensure_dir(out_dir); work = ensure_dir(out / "work"); reports = ensure_dir(out / "reports")
+    logs = ensure_dir(out / "logs"); dist = ensure_dir(out / "dist"); compare = ensure_dir(out / "compare")
+    prefix = sanitize_key(Path(source_pmx).stem)
+    tgt_l = str(target_char).lower()
+    slot = SLOT_BY_TARGET.get(tgt_l, tgt_l if tgt_l.startswith("cha") else "cha0")
+    name = name or f"{prefix}_RE4R_{tgt_l.upper()}_v{version}"
+    addon_name = f"{name} (LILTOON)"
+    log = {}
+    if render_only and (reports / "pipeline.json").is_file():
+        log = json.loads((reports / "pipeline.json").read_text("utf-8"))
+
+    # 1) source export
+    export_dir = work / "export"
+    if not (reuse_export and (export_dir / "source.json").is_file()):
+        print("[re4r] exporting PMX via Blender ...", flush=True)
+        run_blender(ROOT / "toolkit/re6/source_export.py", [source_pmx, str(export_dir)], log_path=logs / "source_export.log")
+
+    # 2) master extraction + template info
+    master_extract = work / "master_extract"
+    if not (master_extract).is_dir() or not any(master_extract.iterdir()):
+        print("[re4r] extracting master zip ...", flush=True)
+        extract_zip(master_zip, master_extract)
+    master_name, master_main, master_addon_dir_name, master_addon = find_master_components(master_extract)
+    templ_json = work / "template_info.json"
+    if not (reuse_templates and templ_json.is_file()):
+        print("[re4r] extracting template skeleton/materials (Blender) ...", flush=True)
+        run_blender(ROOT / "toolkit/re4r/bl_extract.py", [str(master_main), str(templ_json), slot],
+                    log_path=logs / "extract_templates.log")
+    template_info = json.loads(templ_json.read_text("utf-8"))
+    log["master"] = dict(zip=master_zip, main=master_name, addon=master_addon_dir_name, slot=slot,
+                         template_bones=template_info["templates"]["body"]["bonesCount"],
+                         face_center=template_info["face_center"])
+
+    prep = work / "prep"; work_pkg = work / "pkg"
+    if not render_only:
+        # 3) assistant preset
+        print("[re4r] requesting semantic bone map from re6-mod-assistant ...", flush=True)
+        preset, preset_path, plan = make_plan(source_pmx, target_char, game="re4r", master=master_zip,
+                                              out_dir=reports, log_path=logs / "assistant_plan.log")
+        log["preset"] = dict(path=preset_path, direct=len(preset.get("directMap", {})),
+                             fold=len(preset.get("foldToAncestorMap", {})), unresolved=len(preset.get("unresolved", [])))
+        # 4) adaptive rig
+        src = SourceData(export_dir, preset)
+        roles, unmapped = src.resolve_roles()
+        if unmapped:
+            raise RuntimeError(f"unmapped weighted bones after parent fallback: {unmapped[:10]}")
+        parts = classify_parts(src)
+        strategies = {}
+        for mi, rec in parts["translucent"].items():
+            strategies[mi] = "opaque"
+        cli_over = parse_translucent_overrides(translucent)
+        for k, v in cli_over.items():
+            matched = False
+            for mi in parts["translucent"]:
+                if str(mi) == k or src.materials[mi]["name"].lower() == k or (parts["texture_info"][mi]["tex"] or "").lower() == k:
+                    strategies[mi] = v; matched = True
+            if not matched and k not in ("skip", "opaque", "keep"):
+                raise RuntimeError(f"--translucent entry {k!r} matches no translucent material")
+        for mi in range(len(src.materials)):
+            strategies.setdefault(mi, "opaque")
+        target = build_target_from_template(template_info)
+        rig = AdaptiveRig(src, target, strategy=strategy, face_materials=parts["groups"]["face"])
+        res = rig.transform()
+        log["rig"] = res.info; log["rig"]["proportions"] = rig.proportions
+        log["parts"] = dict(translucent={str(k): v for k, v in parts["translucent"].items()},
+                            strategies={str(k): v for k, v in strategies.items()},
+                            groups={k: [src.materials[i]["name"] for i in v] for k, v in parts["groups"].items()},
+                            hand_materials={str(k): v for k, v in parts["hand_materials"].items()})
+        print(f"[re4r] posture={rig.proportions['pose']} drop={rig.proportions['average_arm_drop_deg']:.1f}deg "
+              f"strategy={strategy} scale={res.info['scale']:.5f} head_anchor_err={res.info['head_anchor_error']:.2e}", flush=True)
+        # 5) prepare meshes + textures
+        if prep.exists():
+            shutil.rmtree(prep)
+        prep.mkdir(parents=True)
+        meta = prepare_re4r(prep, src, res, parts, template_info, prefix, strategies, model_name=src.meta.get("name"))
+        log["prepare"] = dict(textures=len(meta["textures"]), uv_regression=meta["uv_regression"],
+                              face_normal_smoothing=meta["face_normal_smoothing"],
+                              groups={k: len(meta["kinds"][k]["submeshes"]) for k in meta["kinds"]},
+                              material_names={k: meta["kinds"][k]["materials"] for k in meta["kinds"]})
+        # 6) Blender: write meshes, convert textures, build MDFs
+        print("[re4r] writing .mesh files (Blender) ...", flush=True)
+        run_blender(ROOT / "toolkit/re4r/bl_write_meshes.py", [str(prep), str(prep / "mesh_out")], log_path=logs / "write_meshes.log")
+        print("[re4r] converting textures PNG -> BC7 DDS -> .tex (Blender) ...", flush=True)
+        run_blender(ROOT / "toolkit/re4r/bl_convert_textures.py", [str(prep), str(prep / "tex_out"), str(prep / "tex_dds")], log_path=logs / "convert_textures.log")
+        print("[re4r] building base + LIL_TOON MDFs (Blender) ...", flush=True)
+        run_blender(ROOT / "toolkit/re4r/bl_build_mdfs.py", [str(prep), str(master_main), str(master_addon), str(prep / "mdf_out"), str(templ_json)], log_path=logs / "build_mdfs.log")
+        # 7) stage package
+        print("[re4r] staging Fluffy main + addon ...", flush=True)
+        manifest = stage_package(prep, master_extract, work_pkg, name, addon_name=addon_name, version=version,
+                                 description=f"Replace {tgt_l} ({slot}) with {src.meta.get('name') or prefix}. Static body/face/hair; LILTOON addon optional.",
+                                 author=author, slot=slot)
+        log["stage"] = {k: (len(v) if isinstance(v, list) else v) for k, v in manifest.items() if k not in ("files",)}
+        # 8) installed simulation (Fluffy order: main then addon overwrites)
+        sim = work / "installed_sim"
+        if sim.exists():
+            shutil.rmtree(sim)
+        shutil.copytree(work_pkg / name, sim)
+        for f in (work_pkg / addon_name).rglob("*"):
+            if f.is_file():
+                dst = sim / f.relative_to(work_pkg / addon_name)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(f, dst)
+    else:
+        sim = work / "installed_sim"
+        addon_name = f"{name} (LILTOON)"
+        assert sim.is_dir(), "render_only requires an existing installed_sim"
+
+    # 9) Blender readback + renders
+    if not skip_render:
+        print("[re4r] Blender readback + Cycles renders ...", flush=True)
+        args = dict(prep_dir=str(prep), installed_sim=str(sim), readback_dir=str(out / "readback"),
+                    out_dir=str(compare), shots=shots or ["front", "back", "three_quarter", "face_detail", "pose_fingers", "hand_fingers_detail"],
+                    samples=samples, slot=slot)
+        args_json = work / "render_args.json"
+        write_json(args_json, args)
+        run_blender(ROOT / "toolkit/re4r/render_readback.py", [str(args_json)], log_path=logs / "render_readback.log", timeout=3600)
+        rb = json.loads((out / "readback" / "readback_report.json").read_text("utf-8"))
+        log["readback"] = {k: v for k, v in rb.items() if k not in ("tex_roundtrip",)}
+        log["readback"]["tex_roundtrip_count"] = len(rb.get("tex_roundtrip", []))
+    # 10) preview + zip + audit
+    front_png = compare / "front.png"
+    if front_png.is_file():
+        for top in (name, addon_name):
+            d = work_pkg / top
+            if d.is_dir():
+                shutil.copyfile(front_png, d / "preview.png")
+    print("[re4r] zipping + final audit ...", flush=True)
+    zip_path = dist / f"{name}.zip"
+    zip_package(work_pkg, name, addon_name, zip_path)
+    prep_for_audit = prep if prep.is_dir() else None
+    audit = audit_zip(zip_path, work_pkg, name, addon_name, prep_dir=prep_for_audit, installed_ini=installed_ini, prefix=prefix)
+    log["zip"] = str(zip_path); log["zip_sha256"] = sha256_file(zip_path); log["zip_bytes"] = zip_path.stat().st_size
+    log["audit"] = {k: v for k, v in audit.items() if k not in ("mesh_build_report", "texture_conversion", "uv_regression")}
+    if do_assistant:
+        v = verify_package(zip_path, game="re4r", target=None, master=master_zip, installed_ini=installed_ini,
+                           json_path=reports / "verify_re4r.json", log_path=logs / "assistant_verify.log")
+        log["assistant_verify"] = {k: v.get(k) for k in ("ok", "passed", "status", "warn", "fail", "pass")}
+    log["elapsed_s"] = round(time.time() - t0, 1)
+    write_json(reports / "pipeline.json", log)
+    print(f"[re4r] DONE {zip_path} ({log['zip_bytes']} bytes) in {log['elapsed_s']}s", flush=True)
+    return log
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Universal RE4R conversion pipeline")
+    ap.add_argument("--source", required=True); ap.add_argument("--target", required=True)
+    ap.add_argument("--master", required=True); ap.add_argument("--out", required=True)
+    ap.add_argument("--name", default=None); ap.add_argument("--version", default="0.2-RC2")
+    ap.add_argument("--proportion", choices=["fit_target", "preserve_proportion"], default="fit_target")
+    ap.add_argument("--translucent", default="")
+    ap.add_argument("--reuse-export", action="store_true"); ap.add_argument("--reuse-templates", action="store_true")
+    ap.add_argument("--skip-render", action="store_true"); ap.add_argument("--samples", type=int, default=32)
+    ap.add_argument("--shots", default=None, help="comma list of shots")
+    ap.add_argument("--installed-ini", default=None)
+    ap.add_argument("--no-assistant", action="store_true")
+    ap.add_argument("--render-only", action="store_true")
+    args = ap.parse_args(argv)
+    log = run_pipeline(args.source, args.target, args.master, args.out, name=args.name, version=args.version,
+                       strategy=args.proportion, translucent=args.translucent, reuse_export=args.reuse_export,
+                       reuse_templates=args.reuse_templates, skip_render=args.skip_render, samples=args.samples,
+                       shots=[s.strip() for s in args.shots.split(",")] if args.shots else None,
+                       installed_ini=args.installed_ini, do_assistant=not args.no_assistant,
+                       render_only=args.render_only)
+    print(json.dumps({"zip": log.get("zip"), "sha256": log.get("zip_sha256")}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

@@ -36,6 +36,9 @@ def make_zip(path: Path, top: str, files: dict, extra_entries: dict | None = Non
 
 class Re6DeployTests(unittest.TestCase):
     def setUp(self):
+        proc_patch = mock.patch.object(deploy, "running_processes", return_value=[])
+        proc_patch.start()
+        self.addCleanup(proc_patch.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.game = self.root / "game"

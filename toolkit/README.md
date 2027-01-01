@@ -4,7 +4,28 @@
 
 ## 已实现模块
 
-### `re6/source_export.py` — 通用 PMX 源数据导出
+### 统一入口 `convert.py` 与 `common/adaptive_rig.py` — 体型自适应通用引擎
+
+彻底去掉角色硬编码（不写死骨序号、高度表或材质名），基于 `re6-mod-assistant` 输出的语义骨名映射实时测量任意 PMX 关节坐标与比例：
+
+- **体型策略**：`--proportion fit_target`（贴合目标骨骼防动作穿模，头部强制独立等比刚体防锥子脸）与 `--proportion preserve_proportion`（保留高挑/娇小源体型腿身比与头身比）；
+- **按顶点权重自动分件**：自动按手指/手掌权重拆出 RE6 独立 17 骨手部、按头/眼/发/体拆出 RE4R 三网格；自动识别半透明材质并支持 `--translucent name=skip|opaque|keep`。
+
+### `re6/` — 通用 RE6 管线
+
+- `re6/source_export.py`：Blender + MMD Tools 通用 PMX 导出（`source.npz` / `source.json`）；
+- `re6/atlas.py`：MaxRects 动态矩形装箱到 4096×4096 DXT1 图集（12 px wrap gutter + 保色相高光压限至 232 防 Bloom 过曝 + 标准中性平法线 `G=128, A=128` + Code X 独立解码验证）；
+- `re6/bind.py`：通用 51 骨主体绑定（自动分配 27 根扭转/胸/后摆/发链辅助骨）+ 独立 17 骨左右手自动拆出与 38 指骨映射；
+- `re6/master.py` / `re6/package.py` / `re6/readback.py` / `re6/pipeline.py`：母版 ZIP 驱动的 29 ARC 白名单重打包、MRL 原版常量回写、解包回读与审计；
+- `re6/deploy.py`：通用 RE6 安全部署 / 恢复。
+
+### `re4r/` — 通用 RE4R 管线（静态蒙皮 + LILTOON + Fluffy）
+
+- `re4r/prepare.py` / `bl_write_meshes.py`：30 根手指骨 1:1 直映，按 RE Engine V 向下约定写入 UV（内置回读断言，彻底修复早期 V 轴翻转 Bug，详见 [`../docs/UV_BUG_ANALYSIS.md`](../docs/UV_BUG_ANALYSIS.md)）；
+- `re4r/bl_convert_textures.py` / `bl_build_mdfs.py`：按策略处理半透明 alpha 后转 BC7 `.tex.143221013`，自动构建基础 PBR 与 `LIL_Toon_RE4` 两套 `.mdf2.32`；
+- `re4r/package.py` / `render_readback.py` / `pipeline.py`：Fluffy 主包 + LILTOON addon 打包、Blender 回读校验与 Cycles 预览渲染。
+
+### `re6/source_export.py` 独立用法
 
 在 Blender（带 MMD Tools 扩展）内运行，读取任意 PMX 2.0/2.1：
 
@@ -42,14 +63,11 @@ python -m toolkit.re6.deploy "<mod.zip>" restore --game "<RE6 游戏根目录>"
 python -m unittest discover -s toolkit/tests -t .
 ```
 
-`tests/test_re6_deploy.py` 用临时目录构造假游戏目录 + 假 MOD ZIP，覆盖：ZIP 解析与拒绝、状态分类、安装 / 幂等 / 恢复、跨版本切换、新建文件回滚删除、未知状态拒绝、进程运行拒绝、替换失败回滚、CLI JSON 输出（共 13 项）。
+`tests/test_re6_deploy.py` 覆盖部署/回滚/进程拦截逻辑（13 项）；`tests/test_universal.py` 覆盖语义映射、体型自适应、MaxRects 图集装箱与中性法线、RE4R UV 朝向回归、CLI 入口等（19 项，缺失本地模型夹具时集成项自动 skip，其余自包含）。
 
-## 规划中（从样例抽象）
+## 下一步规划
 
-| 模块 | 对应样例参考实现 | 说明 |
-|---|---|---|
-| `re6/atlas.py` | `examples/warfarin/re6_sherry_rc2/atlas.py` | 图集装箱、材质策略、BC1 + mip + 模板头 `.tex` |
-| `re6/bind.py` | `examples/warfarin/re6_sherry_rc2/bind.py`、`shoulder.py`；`re6_leon_rc1/bind.py` | 角色骨表、比例适配、权重映射 / 量化、子网格双面、`weightTransfer` 等 |
-| `re6/package.py` | `examples/warfarin/*/package.py` | ARCtool 重打包、白名单哈希比对、ZIP |
-| `re6/audit.py` | `examples/warfarin/re6_sherry_rc2/audit.py` | 深度回读审计 |
-| `re4r/*` | `examples/warfarin/re4r_leon_probe/` | `.mesh` / `.mdf2` / `.tex` 生成与回读 |
+| 模块 | 说明 |
+|---|---|
+| `re4r/chain_gen.py` | 自动从任意 PMX 提取头发/裙摆/披风子链骨，生成 `.chain.53`（含按身高缩放的标准身体/头发胶囊碰撞体与裙摆闭环 Link） |
+| `re4r/cutscene_guard` | 通用过场防拉脖 / 防陷地 REFramework Lua 模板自动生成 |
