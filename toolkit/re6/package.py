@@ -1,26 +1,29 @@
-"""Generic RE6 packaging: master-zip driven ARC repack, MRL constant patch, Fluffy ZIP assembly.
+"""Generic RE6 packaging: target-group driven ARC repack, MRL constant patch, Fluffy ZIP.
 
-Only whitelisted files inside the extracted master ARCs are changed:
-  * 51-bone body `.mod` files            -> generated body mod
-  * 17-bone hand `.mod` files            -> generated hand mods
-  * body atlas albedo `.tex` (MAT3)      -> generated 4096 BC1 atlas
-  * hand BM/NM `.tex`                    -> generated hand atlas / neutral NM
-  * body normal `.tex` (MAT3 normal)     -> neutral flat BC3 normal map
-  * MAT3 material blocks in `.mrl`       -> retail constant block copied from stock arcs
+The packer is driven entirely by :func:`toolkit.re6.master.discover_target_package`:
+
+* every unique target skeleton group writes its own generated body ``.mod``;
+* body-atlas albedo/normal names are replaced across the target texture arcs using the
+  names discovered from the target MRLs (never a hard-coded texture name);
+* independent 17-bone hand arcs receive their group's hand ``.mod`` + hand BM/NM; stock
+  hand arcs that lacked loose textures get the missing BM/NM entries added automatically;
+* when the master is a retail ARC directory, unreplaced target support models (Head,
+  AcHead, unused hands and menu face/hand models) are safely hidden;
+* MRL active-material constant blocks are patched from the read-only retail ARC directory.
+
 Everything else is copied byte-for-byte.
 """
 from __future__ import annotations
 
-import re
 import shutil
 import struct
 import subprocess
 import zipfile
 import zlib
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ..common.io_utils import ARCTOOL, ensure_dir, sha256_bytes, sha256_file, write_json
+from .master import discover_target_package, hide_mod_blob, record_matches_body_group
 from .re6core import load_core
 
 
@@ -42,10 +45,16 @@ def _contents(path):
         yield (k, h, flags >> 29, sha256_bytes(data))
 
 
-def _compare(ref, new, allowed):
+def _compare(ref, new, allowed, added=None):
+    """Verify the candidate ARC differs from `ref` only on whitelisted paths.
+
+    `allowed` covers existing entries (virtual path -> sha256). `added` optionally covers
+    new entries appended at the end of the ARC (virtual path -> sha256).
+    """
+    added = dict(added or {})
     core = load_core(); arc = core["arc"]
     t1 = list(_contents(ref)); t2 = list(_contents(new))
-    assert len(t1) == len(t2), (Path(ref).name, len(t1), len(t2))
+    assert len(t2) == len(t1) + len(added), (Path(ref).name, len(t1), len(t2), len(added))
     delta = {}
     for (k1, h1, ty1, d1), (k2, h2, ty2, d2) in zip(t1, t2):
         assert (k1, h1) == (k2, h2), (Path(ref).name, k1, k2)
@@ -54,7 +63,14 @@ def _compare(ref, new, allowed):
             assert path in allowed and allowed[path] == d2, (Path(ref).name, path, sorted(allowed)[:6])
             delta[path] = d2
     assert delta == allowed, (Path(ref).name, set(allowed) - set(delta))
-    return len(t1)
+    # additions (order follows the appended arc.txt lines)
+    seen_added = {}
+    for k, h, ty, d in t2[len(t1):]:
+        path = k.lower() + "." + arc.EXT_OF_HASH[h]
+        assert path in added and added[path] == d, (Path(ref).name, "unexpected added entry", path)
+        seen_added[path] = d
+    assert seen_added == added, (Path(ref).name, set(added) - set(seen_added))
+    return len(t2)
 
 
 def _run_arc(cwd, action, filename, log_path=None, timeout=600):
@@ -78,16 +94,29 @@ def _run_arc(cwd, action, filename, log_path=None, timeout=600):
 
 
 class MasterPackage:
-    """Extracted, read-only view of a RE6 master MOD zip (arcs unpacked into our work dir)."""
+    """Extracted, read-only view of a RE6 target package (ZIP or retail ARC dir)."""
 
-    def __init__(self, arcs, work_dir, stock_arc_dir=None, logs_dir=None, max_workers=1):
+    def __init__(self, arcs, work_dir, stock_arc_dir=None, logs_dir=None, max_workers=1,
+                 discovery=None, target=None, stock_hide=False):
         self.arcs = dict(sorted(arcs.items()))
         self.work = ensure_dir(work_dir)
         self.unpack = ensure_dir(self.work / "unpack")
         self.logs = ensure_dir(logs_dir) if logs_dir else None
         self.stock_arc_dir = Path(stock_arc_dir) if stock_arc_dir else None
-        core = load_core()
-        self.core = core
+        self.stock_hide = bool(stock_hide)
+        self.core = load_core()
+        self.target = target
+        self.discovery = discovery or discover_target_package(self.arcs, target)
+        self.arc_contents = self.discovery["arc_contents"]
+        self.mat_roles = self.discovery["mat_roles"]
+        self.tex_set = set(self.discovery["tex_set"])
+        self.tex_blobs = self.discovery["tex_blobs"]
+        self.groups = self.discovery["groups"]
+        self.groups_all = list(self.groups)
+        self.hand_arcs_all = set(self.discovery["hand_arcs"]["L"]) | set(self.discovery["hand_arcs"]["R"])
+        self.pending_additions = {}
+        self.mrl_patch_report = []
+        self.mrl_patched = 0
         for name, p in self.arcs.items():
             shutil.copyfile(p, self.unpack / name)
         for name in self.arcs:
@@ -98,230 +127,294 @@ class MasterPackage:
             _run_arc(self.unpack, "extract", name, log_path=log)
         self.manifests = {}
         for name in self.arcs:
-            stem = Path(name).stem
             lines = (self.unpack / (name + ".txt")).read_text("ascii", errors="replace").splitlines()
             self.manifests[name] = lines
-        self.files = {name: [self.unpack / Path(name).stem / rel for rel in rels] for name, rels in self.manifests.items()}
+        self.files = {name: [self.unpack / Path(name).stem / rel for rel in rels]
+                      for name, rels in self.manifests.items()}
         self._discover()
 
     # ------------------------------------------------------------------ discovery
     def _discover(self):
-        core = self.core
-        mod211, mrl = core["mod211"], core["mrl"]
-        self.body_arcs = {}       # arc -> [Path]
-        self.hand_arcs = {"L": [], "R": []}
-        self.mods = []            # (arc, path, is_body)
-        for name in self.files:
-            low = name.lower()
-            if "handleft" in low:
-                self.hand_arcs["L"].append(name)
-            if "handright" in low:
-                self.hand_arcs["R"].append(name)
-        for name, files in self.files.items():
-            for f in files:
-                if f.suffix.lower() != ".mod":
-                    continue
-                try:
-                    m = mod211.Mod211.parse(f.read_bytes())
-                except Exception:
-                    continue
-                has_mat3 = False
-                try:
-                    doc = core["model"].from_mod(m)
-                    has_mat3 = any(h == 0x68B3D093 for h in doc.materials)
-                except Exception:
-                    pass
-                is_body = (m.boneCount == 51 and has_mat3)
-                self.mods.append((name, f, is_body))
-                if is_body:
-                    self.body_arcs.setdefault(name, []).append(f)
-        assert self.body_arcs, "no 51-bone body mod found"
-        assert self.hand_arcs["L"] and self.hand_arcs["R"], "master needs HandLeft/HandRight arcs"
-        self.hand_arcs_all = set(self.hand_arcs["L"]) | set(self.hand_arcs["R"])
-        # Discover the body-atlas material/tone variants from texture arcs:
-        # each `uPlTex<ID>_<n>.arc` carries its body material in `pl<ID>_<n>.mrl`.
-        # The primary albedo (role['albedo'][0]) is the body atlas texture; the common
-        # `pl_Blood_BM` second albedo is never touched.  Normal map comes from role['normal'][0].
+        tex = self.core["tex"]
+        # union of all body-atlas albedo/normal names across skeleton groups
         self.atlas_bm_names = set()
         self.nm_names = set()
-        self.mrl_entries = []     # (arc, path, albedo_base)
-        self.tex_arc_for = {}     # albedo_base -> [(arc_name, mrl_path)]
-        all_files_by_arc = {name: {f.name.lower(): f for f in files} for name, files in self.files.items()}
-        for name in sorted(self.files):
-            stem = Path(name).stem
-            low = name.lower()
-            target_mrl = None
-            if low.startswith("upltex"):
-                expected = "pl" + stem[6:].lower() + ".mrl"
-                if expected in all_files_by_arc[name]:
-                    target_mrl = all_files_by_arc[name][expected]
-            if target_mrl is not None:
-                if self._register_mrl_atlas(name, target_mrl, record=True):
-                    base = self.mrl_entries[-1][2]
-                    self.tex_arc_for.setdefault(base, []).append((name, target_mrl))
-        for arc_name, mods in self.body_arcs.items():
-            for f in mods:
-                mrl_name = f.with_suffix(".mrl").name.lower()
-                cand = all_files_by_arc[arc_name].get(mrl_name)
-                if cand is not None:
-                    self._register_mrl_atlas(arc_name, cand, record=True)
-        assert self.atlas_bm_names, "could not discover MAT3 atlas albedo texture in master"
-        # template textures
-        self.bm_template = None
-        for name, files in self.files.items():
-            for f in files:
-                if f.name.lower() in self.atlas_bm_names:
-                    self.bm_template = f.read_bytes()
-                    break
-            if self.bm_template:
+        for g in self.groups:
+            self.atlas_bm_names.update(g["body_albedo_names"])
+            self.nm_names.update(g["body_normal_names"])
+        assert self.atlas_bm_names, "could not discover body atlas albedo texture in target MRLs"
+        # choose templates with the expected BC layout
+        self.bm_template = None; self.bm_name = None
+        for bn in sorted(self.atlas_bm_names):
+            blob = self.tex_blobs.get(bn)
+            if blob is None:
+                continue
+            try:
+                t = tex.parse(blob)
+            except Exception:
+                continue
+            if t.layout == "BC1":
+                self.bm_template, self.bm_name = blob, bn
                 break
-        self.nm_template = None
-        for name, files in self.files.items():
-            for f in files:
-                if f.name.lower() in self.nm_names:
-                    self.nm_template = f.read_bytes()
-                    break
-            if self.nm_template:
+        assert self.bm_template is not None, f"no BC1 atlas template among {sorted(self.atlas_bm_names)}"
+        self.nm_template = None; self.nm_name = None
+        for bn in sorted(self.nm_names):
+            blob = self.tex_blobs.get(bn)
+            if blob is None:
+                continue
+            try:
+                t = tex.parse(blob)
+            except Exception:
+                continue
+            if t.layout == "BC3":
+                self.nm_template, self.nm_name = blob, bn
                 break
-        assert self.bm_template and self.nm_template, "master atlas / normal template missing"
-        # hand arc template files (prefer Europe region archive as the template reference)
-        self.hand_template = {}
+        if self.nm_template is None:
+            # fallback: any BC3 texture in the package
+            for bn, blob in self.tex_blobs.items():
+                try:
+                    if tex.parse(blob).layout == "BC3":
+                        self.nm_template, self.nm_name = blob, bn
+                        break
+                except Exception:
+                    continue
+        assert self.nm_template is not None, "target package has no BC3 normal-map template"
+        # hand templates per group (only groups that use independent hands)
+        self.hand_template_by_group = {}
+        self.hand_arcs = {"L": [], "R": []}
         for side in ("L", "R"):
-            cands = sorted(self.hand_arcs[side], key=lambda n: (0 if "europe" in n.lower() else 1, n))
-            arc = cands[0]
-            files = self.files[arc]
-            mods = [f for f in files if f.suffix.lower() == ".mod"]
-            assert len(mods) == 1, (arc, mods)
-            bm = [f for f in files if f.name.lower().endswith("_bm.tex")]
-            nm = [f for f in files if f.name.lower().endswith("_nm.tex")]
-            assert bm and nm, (arc, [f.name for f in files])
-            self.hand_template[side] = dict(arc=arc, arcs=cands, mod=mods[0], mod_blob=mods[0].read_bytes(),
-                                            bm=bm[0], bm_blob=bm[0].read_bytes(),
-                                            nm=nm[0], nm_blob=nm[0].read_bytes())
+            self.hand_arcs[side] = sorted(n for n in self.arcs
+                                          if self.discovery["arc_class"][n] == ("handL" if side == "L" else "handR"))
+        for gi, g in enumerate(self.groups):
+            rec = {}
+            if g["hand_mode"] == "separate_17bone_hands":
+                for side in ("L", "R"):
+                    info = g["hand_templates"].get(side)
+                    if info is None:
+                        raise RuntimeError(f"group {gi} requires hand template side {side}")
+                    bm_blob = self.tex_blobs.get(info["bm_name"])
+                    nm_blob = self.tex_blobs.get(info["nm_name"]) if info.get("nm_name") else None
+                    if bm_blob is None:
+                        raise RuntimeError(f"hand template BM texture {info['bm_name']} missing")
+                    if nm_blob is None:
+                        raise RuntimeError(f"hand template NM texture {info['nm_name']} missing")
+                    rec[side] = dict(
+                        arc=info["arc_display"], mod_name=info["mod_name"], mod_blob=info["mod_blob"],
+                        material_hash=info["material_hash"], bm_name=info["bm_name"], nm_name=info["nm_name"],
+                        bm_blob=bm_blob, nm_blob=nm_blob, has_local_bm=info["has_local_bm"],
+                    )
+            self.hand_template_by_group[g["signature"]] = rec
+        # legacy convenience (first group with hands)
+        self.hand_template = {}
+        for rec in self.hand_template_by_group.values():
+            for side in ("L", "R"):
+                if side in rec and side not in self.hand_template:
+                    self.hand_template[side] = dict(
+                        arc=rec[side]["arc"], mod_blob=rec[side]["mod_blob"],
+                        bm_name=rec[side]["bm_name"], nm_name=rec[side]["nm_name"],
+                        bm_blob=rec[side]["bm_blob"], nm_blob=rec[side]["nm_blob"],
+                        material_hash=rec[side]["material_hash"])
+        for side in ("L", "R"):
+            assert side in self.hand_template, f"target package lacks 17-bone hand template side {side}"
 
-    def _register_mrl_atlas(self, arc_name, mrl_path, record=True):
-        core = self.core; mrl = core["mrl"]
-        all_basenames = {f.name.lower() for files in self.files.values() for f in files}
-        try:
-            ma = mrl.parse(mrl_path.read_bytes())
-        except Exception:
-            return False
-        if not getattr(ma, "materials", None):
-            return False
-        for mat in ma.materials:
-            if mat.name != 0x68B3D093:
-                continue
-            role = mrl.roles(ma, mat)
-            alb = role.get("albedo", [])
-            if not alb:
-                continue
-            base = Path(str(alb[0])).name.lower() + ".tex"
-            if base not in all_basenames:
-                continue
-            self.atlas_bm_names.add(base)
-            nrm = role.get("normal", [])
-            if nrm:
-                nbase = Path(str(nrm[0])).name.lower() + ".tex"
-                if nbase in all_basenames:
-                    self.nm_names.add(nbase)
-            if record:
-                self.mrl_entries.append((arc_name, mrl_path, base))
-            return True
-        return False
+    def _rel_key(self, f):
+        """Path of an unpacked entry relative to its ARC root directory."""
+        arc_stem = None
+        for name in self.arcs:
+            if f.is_relative_to(self.unpack / Path(name).stem):
+                arc_stem = Path(name).stem
+                break
+        assert arc_stem is not None, f
+        return f.relative_to(self.unpack / arc_stem).as_posix().lower()
 
     def stock_mrl(self, arc_name, member_path):
         """Read the same-named member from the retail stock arcs directory (read-only)."""
         if not self.stock_arc_dir:
             return None
         root = self.stock_arc_dir
-        candidates = [root / arc_name, root / "nativePC" / "arc" / "DX9" / arc_name]
+        candidates = [root / arc_name, root / "nativePC" / "arc" / "DX9" / arc_name,
+                      root / "arc" / "DX9" / arc_name]
         arc_path = next((c for c in candidates if c.is_file()), None)
         if arc_path is None:
             return None
         core = self.core; arc = core["arc"]
-        tail = Path(member_path).name
+        tail = Path(str(member_path).replace("\\", "/")).name.lower()
         rows = arc.read_table(arc_path)
         for row in rows:
-            if row[0].lower().endswith("/" + tail.lower()):
+            if row[0].lower().endswith("/" + tail):
                 return arc.read_entry(arc_path, *row[1:])
         return None
 
+    def _files_by_name(self):
+        out = {}
+        for name, files in self.files.items():
+            for f in files:
+                out.setdefault(f.name.lower(), []).append((name, f))
+        return out
+
     # ---------------------------------------------------------------- change plans
     def plan_changes(self, outputs):
-        """Compute {arc_name: {Path: new_bytes}} for all whitelisted files."""
+        """Compute {arc_name: {Path: new_bytes}} + self.pending_additions."""
         core = self.core; mrl = core["mrl"]
         plans = {name: {} for name in self.arcs}
-        # bodies / atlas / neutral normal (skip all hand arcs)
-        body_mods = {f.name.lower() for lst in self.body_arcs.values() for f in lst}
-        for name, files in self.files.items():
-            if name in self.hand_arcs_all:
+        self.pending_additions = {}
+        by_name = self._files_by_name()
+        groups_out = outputs["groups"]
+        hand_arcs_all = set(self.hand_arcs_all)
+
+        # ---- 1) bodies: each skeleton group writes its body mod to its own arcs
+        for go in groups_out:
+            sig = go["signature"]
+            g = next(x for x in self.groups if x["signature"] == sig)
+            for member in g["members"]:
+                arc = member["arc"]
+                p = self._find_file(arc, member["mod_name"])
+                plans[arc][p] = go["body_mod"]
+            # body atlas / neutral normal textures (never inside hand arcs)
+            group_body_tex = go.get("body_tex", outputs["body_tex"])
+            for arc, files in self.files.items():
+                if arc in hand_arcs_all:
+                    continue
+                for f in files:
+                    low = f.name.lower()
+                    if low in g["body_albedo_names"]:
+                        plans[arc][f] = group_body_tex
+                    if low in g["body_normal_names"]:
+                        plans[arc][f] = outputs["neutral_nm"]
+
+        # ---- 2) independent 17-bone hands
+        for go in groups_out:
+            sig = go["signature"]
+            g = next(x for x in self.groups if x["signature"] == sig)
+            if g["hand_mode"] != "separate_17bone_hands":
                 continue
-            for f in files:
-                if f.suffix.lower() == ".mod" and f.name.lower() in body_mods:
-                    plans[name][f] = outputs["body_mod"]
-                low = f.name.lower()
-                if low in self.atlas_bm_names:
-                    plans[name][f] = outputs["body_tex"]
-                if low in self.nm_names:
-                    plans[name][f] = outputs["neutral_nm"]
-        # hands: every regional hand arc gets the rebuilt hand model + atlas + neutral NM
-        for side in ("L", "R"):
-            t = self.hand_template[side]
-            bm_name = t["bm"].name.lower(); nm_name = t["nm"].name.lower()
-            for arc in self.hand_arcs[side]:
-                files = {f.name.lower(): f for f in self.files[arc]}
-                mods = [f for f in self.files[arc] if f.suffix.lower() == ".mod"]
-                assert len(mods) == 1 and bm_name in files and nm_name in files, (arc, list(files))
-                plans[arc][mods[0]] = outputs[f"hand_{side}_mod"]
-                plans[arc][files[bm_name]] = outputs["hand_tex_bm"]
-                plans[arc][files[nm_name]] = outputs["hand_tex_nm"]
-        # MRL constant block patch from stock arcs
-        mrl_patched = 0
+            hands = go.get("hands") or {}
+            tmpl_rec = self.hand_template_by_group[sig]
+            for side in ("L", "R"):
+                if side not in hands:
+                    raise RuntimeError(f"group {sig} missing generated hand {side}")
+                hand = hands[side]
+                h = tmpl_rec[side]
+                tmpl_bm_name = h["bm_name"]; tmpl_nm_name = h["nm_name"]
+                for arc in g["hand_arcs"][side]:
+                    mods = [f for f in self.files[arc] if f.suffix.lower() == ".mod"]
+                    assert len(mods) == 1, (arc, [f.name for f in mods])
+                    hand_mod_entry = mods[0]
+                    plans[arc][hand_mod_entry] = hand["mod_blob"]
+                    # resolve BM/NM names in this specific arc: prefer template names, then existing suffix maps
+                    bm_target = self._match_name(files=self.files[arc], name=tmpl_bm_name, suffix="_bm.tex")
+                    nm_target = self._match_name(files=self.files[arc], name=tmpl_nm_name, suffix="_nm.tex")
+                    bm_blob = go.get("hand_tex_bm", outputs.get("hand_tex_bm"))
+                    nm_blob = go.get("hand_tex_nm", outputs.get("hand_tex_nm"))
+                    assert bm_blob is not None and nm_blob is not None
+                    if bm_target is None:
+                        rel = (hand_mod_entry.relative_to(self.unpack / Path(arc).stem).parent
+                               / tmpl_bm_name.replace("\\", "/")).as_posix()
+                        self.pending_additions.setdefault(arc, {})[rel.lower()] = bm_blob
+                    else:
+                        plans[arc][bm_target] = bm_blob
+                    if nm_target is None:
+                        rel = (hand_mod_entry.relative_to(self.unpack / Path(arc).stem).parent
+                               / tmpl_nm_name.replace("\\", "/")).as_posix()
+                        self.pending_additions.setdefault(arc, {})[rel.lower()] = nm_blob
+                    else:
+                        plans[arc][nm_target] = nm_blob
+
+        # ---- 3) hidden support models
+        # retail baseline: hide all unreplaced target support/head/menu-face/hand mods.
+        # zip master: preserve its already-hidden supports, but hide active hand mods if
+        # finger routing does not use independent hands.
+        planned_rels = {(arc, self._rel_key(p)) for arc, d in plans.items() for p in d}
+        if self.stock_hide:
+            for rec in self.discovery["support_mods"]:
+                arc = rec["arc"]
+                p = self._find_file(arc, rec["mod_name"], required=False)
+                if p is None:
+                    continue
+                if (arc, self._rel_key(p)) in planned_rels:
+                    continue
+                plans[arc][p] = hide_mod_blob(p.read_bytes())
+        modes = {g["hand_mode"] for g in self.groups}
+        if modes and "separate_17bone_hands" not in modes:
+            for arc in hand_arcs_all:
+                for f in self.files[arc]:
+                    if f.suffix.lower() == ".mod":
+                        plans[arc][f] = hide_mod_blob(f.read_bytes())
+
+        # ---- 4) MRL active material constant-block patch from retail arcs
+        # Establish which MRL records are actually body materials for each group:
+        # body ARC own MRLs + texture-ARC body MRLs (never face/hand helper MRLs).
+        texture_arcs = self.discovery["texture_arcs"]
         self.mrl_patch_report = []
-        for arc_name, f, albedo_base in self.mrl_entries:
-            if arc_name in self.hand_arcs_all:
+        patched_count = 0
+        for rec in self.discovery["mrl_records"]:
+            arc_name = rec["arc"]
+            ac = self.discovery["arc_class"][arc_name]
+            if arc_name in hand_arcs_all or ac not in ("body", "menu", "texture"):
                 continue
-            if arc_name not in plans:
+            matched_groups = [g for g in self.groups
+                              if record_matches_body_group(g, rec, texture_arcs)]
+            if not matched_groups:
                 continue
-            data = f.read_bytes()
-            ma = mrl.parse(data)
-            # Retail reference: the stock texture arc whose main MRL references the same atlas
-            # albedo (prefer the arc family matching the albedo prefix, e.g. pl0520* -> uPlTex0520*).
-            cands = self.tex_arc_for.get(albedo_base, [])
-            set_id = albedo_base[2:6].lower() if albedo_base.lower().startswith("pl") else albedo_base.split("_")[0].lower()
-            cands = sorted(cands, key=lambda c: (0 if c[0].lower().startswith("upltex" + set_id) else 1, c[0]))
-            stock_blob = None
-            stock_ref = None
-            for c_arc, c_mrl in cands:
-                stock_blob = self.stock_mrl(c_arc, c_mrl)
-                if stock_blob is not None:
-                    stock_ref = (c_arc, c_mrl.name)
-                    break
-            if stock_blob is None:
-                self.mrl_patch_report.append(dict(arc=arc_name, mrl=f.name, skipped="no stock arc"))
+            active_hashes = {int(g["active_mat_hash"]) for g in matched_groups}
+            hit_hashes = [h for h in rec["by_mat"] if h in active_hashes]
+            if not hit_hashes:
                 continue
-            retail = mrl.parse(stock_blob)
-            def active(mod):
-                for mat in mod.materials:
-                    if mat.name != 0x68B3D093:
+            p = self._find_file(arc_name, rec["path"], required=False)
+            if p is None:
+                continue
+            data = p.read_bytes()
+            try:
+                ma = mrl.parse(data)
+            except Exception:
+                continue
+            stock_blob = self.stock_mrl(arc_name, rec["path"])
+            changed = False
+            for active in hit_hashes:
+                for mat in ma.materials:
+                    if mat.name != active:
                         continue
-                    role = mrl.roles(mod, mat)
-                    alb = role.get("albedo", [])
-                    if alb and Path(str(alb[0])).name.lower() + ".tex" == albedo_base:
-                        return mat
-                return None
-            hand = active(ma); other = active(retail)
-            if hand is None or other is None:
-                self.mrl_patch_report.append(dict(arc=arc_name, mrl=f.name, skipped="no active material"))
-                continue
-            hand.block = other.block
-            changed = mrl.serialize(ma)
-            assert len(changed) == len(data), (arc_name, f.name, len(changed), len(data))
-            plans[arc_name][f] = changed
-            mrl_patched += 1
-            self.mrl_patch_report.append(dict(arc=arc_name, mrl=f.name, albedo=albedo_base, patched=True))
-        self.mrl_patched = mrl_patched
+                    stock_mat = None
+                    if stock_blob is not None:
+                        retail = mrl.parse(stock_blob)
+                        stock_mat = next((m for m in retail.materials if m.name == active), None)
+                    if stock_mat is None:
+                        self.mrl_patch_report.append(dict(arc=arc_name, mrl=p.name, material=hex(active),
+                                                          skipped="no stock material"))
+                        continue
+                    if mat.block != stock_mat.block:
+                        mat.block = stock_mat.block
+                        changed = True
+            if changed:
+                new_data = mrl.serialize(ma)
+                assert len(new_data) == len(data), (arc_name, p.name, len(new_data), len(data))
+                plans[arc_name][p] = new_data
+                patched_count += 1
+                self.mrl_patch_report.append(dict(arc=arc_name, mrl=p.name, patched=True,
+                                                  materials=[hex(h) for h in hit_hashes]))
+            else:
+                self.mrl_patch_report.append(dict(arc=arc_name, mrl=p.name, patched=False,
+                                                  materials=[hex(h) for h in hit_hashes]))
+        self.mrl_patched = patched_count
         return plans
+
+    def _find_file(self, arc, member_rel, required=True):
+        target = str(member_rel).replace("\\", "/").lower()
+        for f in self.files[arc]:
+            if self._rel_key(f) == target:
+                return f
+        if required:
+            raise RuntimeError(f"{arc}: unpacked member {member_rel!r} not found")
+        return None
+
+    @staticmethod
+    def _match_name(files, name, suffix):
+        low = str(name).lower()
+        for f in files:
+            if f.name.lower() == low:
+                return f
+        cands = [f for f in files if f.name.lower().endswith(suffix)]
+        return cands[0] if len(cands) == 1 else None
 
     # ------------------------------------------------------------------ packing
     def pack(self, plans, stage_dir, name, modinfo, readme, repack_root=None):
@@ -329,14 +422,14 @@ class MasterPackage:
         dx = ensure_dir(stage / "nativePC" / "arc" / "DX9")
         repack_root = ensure_dir(repack_root or (self.work / "repack"))
         manifest = {}
-
-        def rebuild(arc_name):
-            master_arc = self.arcs[arc_name]
+        for arc_name in sorted(self.arcs):
             dest = dx / arc_name
             plan = plans.get(arc_name, {})
+            adds = self.pending_additions.get(arc_name, {})
             allowed = {}
-            if not plan:
-                shutil.copyfile(master_arc, dest)
+            added_hashes = {}
+            if not plan and not adds:
+                shutil.copyfile(self.arcs[arc_name], dest)
             else:
                 root = self.unpack / Path(arc_name).stem
                 sandbox = repack_root / Path(arc_name).stem
@@ -345,22 +438,31 @@ class MasterPackage:
                 ensure_dir(sandbox)
                 sb_root = sandbox / Path(arc_name).stem
                 shutil.copytree(root, sb_root)
-                shutil.copyfile(self.unpack / (arc_name + ".txt"), sandbox / (arc_name + ".txt"))
+                txt_lines = list(self.manifests[arc_name])
+                txt_path = sandbox / (arc_name + ".txt")
+                shutil.copyfile(self.unpack / (arc_name + ".txt"), txt_path)
                 for p, data in plan.items():
                     rel = p.relative_to(root)
                     dst = sb_root / rel
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     dst.write_bytes(data)
                     allowed[rel.as_posix().lower()] = sha256_bytes(data)
+                if adds:
+                    with txt_path.open("a", encoding="ascii", newline="\n") as fh:
+                        for rel_low, data in sorted(adds.items()):
+                            rel = Path(rel_low)
+                            dst = sb_root / rel
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            dst.write_bytes(data)
+                            fh.write(rel.as_posix().replace("/", "\\") + "\n")
+                            added_hashes[rel.as_posix().lower()] = sha256_bytes(data)
                 log = (self.logs / f"pack_{arc_name}.log") if self.logs else None
                 _run_arc(sandbox, "pack", arc_name, log_path=log)
                 shutil.copyfile(sandbox / arc_name, dest)
-            entries = _compare(master_arc, dest, allowed)
-            return arc_name, dict(entries=entries, changed=allowed, master=sha256_file(master_arc),
-                                  candidate=sha256_file(dest))
-        for arc_name in sorted(self.arcs):
-            n, rec = rebuild(arc_name)
-            manifest[n] = rec
+            entries = _compare(self.arcs[arc_name], dest, allowed, added=added_hashes)
+            rec = dict(entries=entries, changed=allowed, added=added_hashes,
+                       master=sha256_file(self.arcs[arc_name]), candidate=sha256_file(dest))
+            manifest[arc_name] = rec
         (stage / "modinfo.ini").write_text(modinfo, encoding="utf-8")
         (stage / "Readme.txt").write_text(readme, encoding="utf-8")
         zip_path = stage.parent / (name + ".zip")

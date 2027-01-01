@@ -327,6 +327,17 @@ class TestAdaptiveRigIntegration(unittest.TestCase):
         self.assertAlmostEqual(ratio_src, ratio_out, places=9)
         self.assertEqual(res.info["strategy"], "preserve_proportion")
 
+    def test_head_anchor_without_face_center_aligns_head_joint_no_neck_sink(self):
+        """When target has no face_center (RE6), source_head_anchor must use the head joint so the
+        head does not sink ~5-6 cm down into the neck."""
+        tgt_no_fc = target_from_roles(TARGET_COORDS, face_center=None, name="re6_like")
+        rig = AdaptiveRig(self.src6, tgt_no_fc, strategy="fit_target", face_materials=self.parts6["groups"]["face"])
+        np.testing.assert_allclose(rig.source_head_anchor(), rig.landmarks["head"], atol=1e-9)
+        res = rig.transform()
+        s = res.info["scale"]
+        placed_head = rig.landmarks["head"] * s + np.array(res.info["head_translation"])
+        np.testing.assert_allclose(placed_head, tgt_no_fc.coords["head"], atol=1e-6)
+
     def test_no_hardcoded_bone_indices_or_material_names(self):
         forbidden = ["sp[15]", "sp[22]", "sp[92]", "sp[93]", "sp[94]", "cloak_vertices", "mat9", "'gloves'", '"gloves"', "anchors = [0"]
         files = [p for p in (ROOT / "toolkit").rglob("*.py") if "tests" not in p.parts]

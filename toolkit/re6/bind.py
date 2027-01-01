@@ -1,8 +1,9 @@
-"""Universal RE6 binding backend: 51-bone body with automatic auxiliary bones + optional
-independent 17-bone hand mods with 38-finger-bone mapping.
+"""Universal RE6 binding backend: target-skeleton-adaptive body binding with automatic
+auxiliary bones + three-tier finger routing (body fingers / independent 17-bone hands /
+wrist fold).
 
-Everything is computed from the adaptive rig output and the master skeleton; no source
-bone index, material name or height table is hard-coded.
+Everything is computed from the adaptive rig output and the target skeleton; no fixed
+bone count, source bone index, character material hash or height table is hard-coded.
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import numpy as np
 from ..common.io_utils import sha256_bytes
 from .re6core import load_core
 
-# RE6 ada51 engine schema (game-wide function id table, not character data)
+# RE6 engine schema (game-wide function id table, not character data)
 RE6_BODY_FN = {
     "root": 0, "waist": 15, "spine_0": 1, "spine_1": 2, "neck": 3, "head": 4,
     "r_clavicle": 5, "r_humerus": 6, "r_forearm": 7, "r_wrist": 8, "r_tip": 9,
@@ -35,7 +36,111 @@ HAND_FN_CHAINS = {
     "R": dict(root=8, thumb=(24, 25, 26), index=(27, 28, 29), middle=(30, 31, 32),
               ring=(34, 35, 36), pinky=(33, 37, 38, 39)),
 }
-MAT3 = 0x68B3D093
+FINGER_FN_IDS = {fn for spec in HAND_FN_CHAINS.values() for key, fns in spec.items()
+                 if key != "root" for fn in fns}
+AUX_FN_IDS = ({spec["shoulder"] for spec in (RE6_AUX_FN["arm_twist_r"], RE6_AUX_FN["arm_twist_l"])} |
+              {spec[k] for spec in (RE6_AUX_FN["arm_twist_r"], RE6_AUX_FN["arm_twist_l"])
+               for k in ("elbow", "mid", "forearm")} |
+              {spec[k] for spec in (RE6_AUX_FN["leg_twist_r"], RE6_AUX_FN["leg_twist_l"])
+               for k in ("hip", "knee")} |
+              set(RE6_AUX_FN["center_chain"]) |
+              set(RE6_AUX_FN["chest"].values()) |
+              set(RE6_AUX_FN["hair"].values()))
+
+
+def _format_capacity(fmt, model_mod):
+    fi = model_mod.V.FORMATS.get(fmt)
+    if fi is None or fi.ids is None or fi.extra or fi.tan is None:
+        return 0
+    return int(fi.ids[2])
+
+
+def _choose_donor_part(parts, preferred_material=None, model_mod=None):
+    """Pick a visible, 4-influence part as mesh-attribute template (format/group/flags)."""
+    def cap(p):
+        return _format_capacity(p.fmt, model_mod) if p.fmt is not None else 0
+
+    def ok(p):
+        return (len(p.pos) > 0 and not p.is_shadow and (not p.meta.get("shadow_fmt"))
+                and cap(p) >= 4)
+    cands = [p for p in parts if ok(p)]
+    if preferred_material is not None:
+        pref = [p for p in cands if p.material == preferred_material]
+        if pref:
+            cands = pref
+    if cands:
+        return max(cands, key=lambda p: len(p.pos))
+    # fallback: any non-shadow part with a 4-slot format, then any part
+    cands = [p for p in parts if len(p.pos) > 0 and not p.is_shadow and cap(p) >= 4]
+    if cands:
+        return max(cands, key=lambda p: len(p.pos))
+    return max(parts, key=lambda p: len(p.pos))
+
+
+def _detect_active_material(doc, model_mod):
+    """Fallback active-material detection from the target .mod weights (skin/head/hand mass)."""
+    skin_fns = {3, 4, 8, 13} | FINGER_FN_IDS
+    totals = {}; skin = {}
+    for part in doc.parts:
+        if part.ids is None or part.w is None:
+            continue
+        mi = doc.materials[part.material]
+        fns = np.array([doc.bones[int(b)].fn_id for b in part.ids.ravel()]).reshape(part.ids.shape)
+        w = np.asarray(part.w, dtype=np.float64)
+        totals[mi] = totals.get(mi, 0.0) + float(w.sum())
+        skin[mi] = skin.get(mi, 0.0) + float(w[np.isin(fns, list(skin_fns))].sum())
+    if not totals:
+        return doc.materials[0]
+    return max(totals, key=lambda h: (skin.get(h, 0.0) / max(totals[h], 1e-9), totals[h]))
+
+
+def _route_transfer(W, live, src_col, routes, byfn, cap=1.0):
+    """Move weights from src_col to whichever route fn_ids exist in the target skeleton.
+
+    routes: [(fn_id, fraction_array)]. Missing fn_ids are simply not allocated, so their
+    fraction safely remains on the source bone ("allocate if present, fold otherwise").
+    """
+    avail = [(fn, np.asarray(f, dtype=np.float64)) for fn, f in routes if fn in byfn]
+    if src_col is None or not avail:
+        return dict(rows=0, moved_mass=0.0, used_fns=[])
+    cols = [byfn[fn] for fn, _ in avail]
+    fracs = [f for _, f in avail]
+    log = _transfer(W, live, src_col, cols, fracs, cap=cap)
+    log["used_fns"] = [fn for fn, _ in avail]
+    return log
+
+
+def _source_finger_chains(source, canon_of):
+    """Discover source finger chains per side using nearest wrist and outward hand axis."""
+    from ..common.source import name_has_finger_token, canonical_role
+    roles = [canonical_role(r) for r in canon_of]
+    wrist = {}; forearm = {}
+    for side in ("l", "r"):
+        for role_name, store in ((f"{side}_wrist", wrist), (f"{side}_forearm", forearm)):
+            cands = [i for i, r in enumerate(roles) if r == role_name]
+            if cands:
+                store[side] = max(cands, key=lambda i: float(source.bones[i].get("mass", 0.0)))
+    out = {"l": {}, "r": {}}
+    for i, b in enumerate(source.bones):
+        tok = name_has_finger_token(b["name"])
+        if tok is None or "l" not in wrist or "r" not in wrist:
+            continue
+        p = np.array(b["p"], dtype=np.float64)
+        dl = float(np.linalg.norm(p - np.array(source.bones[wrist["l"]]["p"], dtype=float)))
+        dr = float(np.linalg.norm(p - np.array(source.bones[wrist["r"]]["p"], dtype=float)))
+        side = "l" if dl < dr else "r"
+        out[side].setdefault(tok, []).append(i)
+    chains = {}
+    for side in ("l", "r"):
+        w = np.array(source.bones[wrist[side]]["p"], dtype=np.float64)
+        f = np.array(source.bones[forearm[side]]["p"], dtype=np.float64) if side in forearm else w
+        axis = w - f
+        n = np.linalg.norm(axis)
+        axis = axis / n if n > 1e-9 else np.array([1.0 if side == "l" else -1.0, 0.0, 0.0])
+        chains[side] = {}
+        for tok, idxs in out[side].items():
+            chains[side][tok] = sorted(idxs, key=lambda i: float((np.array(source.bones[i]["p"], dtype=float) - w) @ axis))
+    return chains
 
 
 def quantize_top4(W):
@@ -81,19 +186,31 @@ def _ensure_fn(doc, fn):
     raise RuntimeError(f"master skeleton lacks auxiliary bone fn {fn}")
 
 
-def build_body(source, rig_result, target, master_mod_blob, atlas, parts, aux=True, clothes_normals=False):
-    """Bake unified geometry + weights into the master 51-bone `.mod` layout."""
+def build_body(source, rig_result, target, master_mod_blob, atlas, parts, aux=True,
+               clothes_normals=False, active_mat_hash=None, hand_mode=None):
+    """Bake unified geometry + weights into any target RE6 body skeleton `.mod`."""
     core = load_core()
     mod211, model, validate = core["mod211"], core["model"], core["validate"]
     ref = mod211.Mod211.parse(master_mod_blob)
     doc = model.from_mod(ref)
-    assert len(doc.bones) == 51, f"RE6 ada51 master expected, got {len(doc.bones)} bones"
+    nb = len(doc.bones)
     tb = model.bind_positions(doc.bones)
     byfn = {b.fn_id: b.index for b in doc.bones}
+    missing_core = [fn for fn in RE6_BODY_FN.values() if fn not in byfn]
+    if missing_core:
+        raise RuntimeError(f"target body skeleton lacks core body fn ids {missing_core}")
     dst = {k: byfn[fn] for k, fn in RE6_BODY_FN.items()}
-    mat_hash = MAT3
+    if active_mat_hash is None:
+        active_mat_hash = _detect_active_material(doc, model)
+    mat_hash = int(active_mat_hash)
+    if mat_hash not in doc.materials:
+        raise RuntimeError(f"target body material {mat_hash:#x} not present in master mod materials")
+    has_target_fingers = len(set(byfn) & FINGER_FN_IDS) >= 8
+    mode = hand_mode or ("body_fingers" if has_target_fingers else "wrist_fold")
+    if mode == "body_fingers" and not has_target_fingers:
+        raise RuntimeError("hand_mode=body_fingers requested but target body has no finger fn ids")
 
-    # ---- vertex weights: source bone -> canonical role -> RE6 fn column
+    # ---- vertex weights: source bone -> canonical role -> target fn column
     src = source
     v = src.v
     N = len(v)
@@ -109,6 +226,26 @@ def build_body(source, rig_result, target, master_mod_blob, atlas, parts, aux=Tr
         return dst.get(cr, -1)
 
     lookup = np.array([fn_col_for_canon(cr) for cr in canon_of], dtype=int)
+    finger_route = {}
+    if mode == "body_fingers":
+        chains = _source_finger_chains(src, canon_of)
+        for side in ("l", "r"):
+            side_key = side.upper()
+            spec = HAND_FN_CHAINS[side_key]
+            for tok in ("thumb", "index", "middle", "ring", "pinky"):
+                src_chain = chains.get(side, {}).get("little" if tok == "pinky" else tok, [])
+                fns = [fn for fn in spec[tok] if fn in byfn]
+                if not src_chain or not fns:
+                    continue
+                if tok == "pinky" and len(fns) >= 4:
+                    # 4-bone pinky chain: s0->fn1, s1->fn2, s2->fn3, tip->fn3
+                    mapping = [fns[1], fns[2], fns[3], fns[3]]
+                else:
+                    mapping = [fns[0], fns[1], fns[2]] if len(fns) >= 3 else fns
+                for j, sb in enumerate(src_chain):
+                    fn = mapping[min(j, len(mapping) - 1)]
+                    lookup[sb] = byfn[fn]
+                    finger_route[int(sb)] = dict(fn_id=int(fn), side=side, finger=tok)
     # propagate ancestor columns down the hierarchy (folded/dummy bones)
     for _ in range(64):
         changed = False
@@ -122,7 +259,7 @@ def build_body(source, rig_result, target, master_mod_blob, atlas, parts, aux=Tr
     unmapped = [i for i in weighted_bones if lookup[i] < 0]
     if unmapped:
         raise RuntimeError(f"unmapped weighted bones: {unmapped[:10]}")
-    W = np.zeros((N, 51), dtype=np.float64)
+    W = np.zeros((N, nb), dtype=np.float64)
     np.add.at(W, (np.repeat(np.arange(N)[:, None], 4, axis=1), lookup[src.ids]), src.weights)
     assert np.allclose(W.sum(1), 1.0, atol=1e-8), float(np.abs(W.sum(1) - 1).max())
 
@@ -157,9 +294,10 @@ def build_body(source, rig_result, target, master_mod_blob, atlas, parts, aux=Tr
             f_mid = .32 * np.exp(-.5 * ((tU - .48) / .20) ** 2)
             f_sh = .15 * np.exp(-.5 * ((tU - .05) / .16) ** 2)
             f_el = .15 * np.exp(-.5 * ((tU - .95) / .16) ** 2)
-            r1 = _transfer(W, live, upper, [_ensure_fn(doc, spec["mid"]), _ensure_fn(doc, spec["shoulder"]), _ensure_fn(doc, spec["elbow"])], [f_mid, f_sh, f_el])
+            r1 = _route_transfer(W, live, upper, [(spec["mid"], f_mid), (spec["shoulder"], f_sh),
+                                                  (spec["elbow"], f_el)], byfn, cap=.85)
             f_ftw = .40 * np.exp(-.5 * ((tF - .60) / .26) ** 2)
-            r2 = _transfer(W, live, lower, [_ensure_fn(doc, spec["forearm"])], [f_ftw])
+            r2 = _route_transfer(W, live, lower, [(spec["forearm"], f_ftw)], byfn, cap=.85)
             aux_log[f"arm_twist_{side}"] = dict(upper=r1, forearm=r2)
         for side in ("r", "l"):
             thigh = dst[f"{side}_femur"]; calf = dst[f"{side}_tibia"]; foot = dst[f"{side}_ankle"]
@@ -168,7 +306,7 @@ def build_body(source, rig_result, target, master_mod_blob, atlas, parts, aux=Tr
             spec = RE6_AUX_FN[f"leg_twist_{side}"]
             fH = .25 * np.exp(-.5 * ((tL - .08) / .24) ** 2)
             fK = .23 * np.exp(-.5 * ((tL - .92) / .20) ** 2)
-            aux_log[f"leg_twist_{side}"] = _transfer(W, live, thigh, [_ensure_fn(doc, spec["hip"]), _ensure_fn(doc, spec["knee"])], [fH, fK])
+            aux_log[f"leg_twist_{side}"] = _route_transfer(W, live, thigh, [(spec["hip"], fH), (spec["knee"], fK)], byfn, cap=.85)
         # ---- chest extents & front center chain (expressed as ratios of target torso span)
         sp1 = dst["spine_1"]; neck_col = dst["neck"]
         P1 = tb[sp1]; NK = tb[neck_col]
@@ -192,28 +330,27 @@ def build_body(source, rig_result, target, master_mod_blob, atlas, parts, aux=Tr
         fR *= sc; fL *= sc
         fR[~live] = 0; fL[~live] = 0
         wS = W[:, sp1].copy()
-        movedR = wS * fR; movedL = wS * fL
-        W[:, sp1] -= movedR + movedL
         a = np.clip((zs - (P1[2] + 6.0 / 7.0 * depth_front)) / (5.5 / 7.0 * depth_front), 0, 1)
         cs = RE6_AUX_FN["chest"]
-        for moved, cb, ct in [(movedR, cs["r_base"], cs["r_tip"]), (movedL, cs["l_base"], cs["l_tip"])]:
-            W[:, _ensure_fn(doc, cb)] += moved * (1 - a)
-            W[:, _ensure_fn(doc, ct)] += moved * a
-        aux_log["chest"] = dict(rows=int(((fR + fL) > 0).sum()), moved_mass=round(float((movedR + movedL)[live].sum()), 3))
+        chest_logs = []
+        for frac, cb, ct in [(fR, cs["r_base"], cs["r_tip"]), (fL, cs["l_base"], cs["l_tip"])]:
+            chest_logs.append(_route_transfer(W, live, sp1, [(cb, frac * (1 - a)), (ct, frac * a)], byfn, cap=1.0))
+        aux_log["chest"] = dict(rows=int(((fR + fL) > 0).sum()),
+                                moved_mass=round(float(sum(r.get("moved_mass", 0.0) for r in chest_logs)), 3),
+                                sides=chest_logs)
         # front center chain
         zc = P1[2] + 0.42 * depth_front
         gch = (np.exp(-.5 * (xs / (3.2 / 13.5 * sh_x)) ** 2 - .5 * ((zs - zc) / (4.5 / 7.0 * depth_front)) ** 2)
                * np.clip((ys - (P1[1] + 11.0 / 22.0 * span)) / (3.0 / 22.0 * span), 0, 1)
                * np.clip(((P1[1] + 27.0 / 22.0 * span) - ys) / (3.0 / 22.0 * span), 0, 1))
         fch = .55 * gch; fch[~live] = 0
-        moved = W[:, sp1].copy() * fch
         w74 = np.clip((ys - (P1[1] + 17.8 / 22.0 * span)) / (2.8 / 22.0 * span), 0, 1)
         w76 = np.clip(((P1[1] + 17.2 / 22.0 * span) - ys) / (2.8 / 22.0 * span), 0, 1)
         w75 = np.clip(1.0 - w74 - w76, 0, 1)
-        W[:, sp1] -= moved
-        for fn, ww in zip(RE6_AUX_FN["center_chain"], [w74, w75, w76]):
-            W[:, _ensure_fn(doc, fn)] += moved * ww
-        aux_log["center_chain"] = dict(rows=int((fch > 0).sum()), moved_mass=round(float(moved[live].sum()), 3))
+        aux_log["center_chain"] = _route_transfer(
+            W, live, sp1, [(fn, fch * ww) for fn, ww in zip(RE6_AUX_FN["center_chain"], [w74, w75, w76])],
+            byfn, cap=1.0)
+        aux_log["center_chain"]["rows"] = int(((fch > 0) & live).sum())
         # ---- hair chains in the normalized head/hair frame
         head_col = dst["head"]
         wH = W[:, head_col].copy()
@@ -249,16 +386,22 @@ def build_body(source, rig_result, target, master_mod_blob, atlas, parts, aux=Tr
         moves = [(hspec["r_front"], f58), (hspec["l_front"], f59), (hspec["center_back"], f60),
                  (hspec["back_center"], f130), (hspec["r_lower"], f131), (hspec["r_upper"], f132),
                  (hspec["l_lower"], f133), (hspec["l_upper"], f134)]
-        Fh = np.stack([f for _, f in moves], axis=1)
-        toth = Fh.sum(1)
-        limit = np.where(core > .55, 1.0, .75)
-        sch = np.where(toth > limit, limit / np.maximum(toth, 1e-12), 1.0)
-        Fh *= sch[:, None]
-        W[:, head_col] -= wH * Fh.sum(1)
-        for j, (fn, _) in enumerate(moves):
-            W[:, _ensure_fn(doc, fn)] += wH * Fh[:, j]
-        aux_log["hair"] = dict(rows=int((toth > 0).sum()), moved_mass=round(float((wH * Fh.sum(1))[live].sum()), 3),
-                               bones=[fn for fn, _ in moves])
+        moves = [(fn, f) for fn, f in moves if fn in byfn]
+        if moves:
+            Fh = np.stack([f for _, f in moves], axis=1)
+            toth = Fh.sum(1)
+            limit = np.where(core > .55, 1.0, .75)
+            sch = np.where(toth > limit, limit / np.maximum(toth, 1e-12), 1.0)
+            Fh *= sch[:, None]
+            W[:, head_col] -= wH * Fh.sum(1)
+            for j, (fn, _) in enumerate(moves):
+                W[:, byfn[fn]] += wH * Fh[:, j]
+            aux_log["hair"] = dict(rows=int((toth > 0).sum()),
+                                   moved_mass=round(float((wH * Fh.sum(1))[live].sum()), 3),
+                                   bones=[fn for fn, _ in moves],
+                                   folded_absent=[fn for fn in RE6_AUX_FN["hair"].values() if fn not in byfn])
+        else:
+            aux_log["hair"] = dict(rows=0, moved_mass=0.0, bones=[], folded_absent=list(RE6_AUX_FN["hair"].values()))
     # ---- finalize weights
     W = np.maximum(W, 0.0)
     W[~live] = 0.0
@@ -268,11 +411,12 @@ def build_body(source, rig_result, target, master_mod_blob, atlas, parts, aux=Tr
     top, ws, removed = quantize_top4(Wl)
     print(f"[re6.bind] top-4 weight loss max {removed.max():.4f} mean {removed.mean():.5f}; live verts {int(live.sum())}/{N}")
 
-    # ---- template part (master's MAT3 material part), then repack submeshes dynamically
+    # ---- mesh attribute donor, then repack submeshes dynamically
     mat_idx = next(i for i, h in enumerate(doc.materials) if h == mat_hash)
     cand_parts = [p for p in doc.parts if p.material == mat_idx]
-    assert cand_parts, "master has no MAT3 (0x68b3d093) part"
-    tmpl = max(cand_parts, key=lambda p: len(p.pos))
+    assert cand_parts, f"master has no geometry using active material {mat_hash:#x}"
+    tmpl = _choose_donor_part(doc.parts, preferred_material=mat_idx, model_mod=model)
+    out_fmt = model.choose_format(True, 4, 1, False, False)
     # partition materials into submeshes with 2 * unique verts <= 65535
     groups = []
     order = sorted(active_mats, key=lambda mi: -len(np.unique(src.faces[src.materials[mi]["start"]:src.materials[mi]["end"]])))
@@ -308,8 +452,8 @@ def build_body(source, rig_result, target, master_mod_blob, atlas, parts, aux=Tr
             name=f"Model_{gi}", pos=both(pos), faces=tri,
             nrm=np.vstack([normals[ix], -normals[ix]]), tan=np.vstack([tang, tang]), tsign=np.r_[sign, -sign],
             uvs=[both(uv)], ids=np.vstack([top_full[ix], top_full[ix]]),
-            w=np.vstack([ws_full[ix], ws_full[ix]]), fmt=tmpl.fmt, group=tmpl.group, material=tmpl.material,
-            lod=tmpl.lod, lod_mask=tmpl.lod_mask, unk3=tmpl.unk3, wd_infl=tmpl.wd_infl)
+            w=np.vstack([ws_full[ix], ws_full[ix]]), fmt=out_fmt, group=tmpl.group, material=mat_idx,
+            lod=255, lod_mask=0xfdf7, unk3=3, wd_infl=4)
         parts_out.append(part)
         part_stats.append(dict(vertices=int(k), encoded_vertices=int(2 * k), faces=int(len(tri)),
                                materials=[source.materials[mi]["name"] for mi in g],
@@ -323,27 +467,31 @@ def build_body(source, rig_result, target, master_mod_blob, atlas, parts, aux=Tr
     chk = mod211.Mod211.parse(blob)
     errors = validate.validate(chk)
     assert not errors, errors[:5]
-    assert chk.boneCount == 51 and np.array_equal(ref.lmat, chk.lmat) and np.array_equal(ref.amat, chk.amat)
+    assert chk.boneCount == nb and np.array_equal(ref.lmat, chk.lmat) and np.array_equal(ref.amat, chk.amat)
     assert ref.remap == chk.remap
-    assert all(m.material == tmpl.material for m in chk.meshes)
-    used_cols = np.zeros(51, int); mass_cols = np.zeros(51)
+    assert all(m.material == mat_idx for m in chk.meshes)
+    used_cols = np.zeros(nb, int); mass_cols = np.zeros(nb)
     for i in range(len(chk.meshes)):
         d = mod211.decode_vertices(chk, i)
         dw = d["w"]
         assert dw.min() >= 0 and dw.max() <= 1 and np.max(np.abs(dw.sum(1) - 1)) < 1e-6, (dw.min(), dw.max())
-        assert d["ids"].min() >= 0 and d["ids"].max() < 51
+        assert d["ids"].min() >= 0 and d["ids"].max() < nb
         for k in range(4):
             sel = dw[:, k] > 1e-4
             np.add.at(used_cols, d["ids"][sel, k], 1)
             np.add.at(mass_cols, d["ids"][sel, k], dw[sel, k])
     used_bones = [dict(index=i, fn_id=chk.bone_table()[i][0], name=doc.bones[i].name,
-                       vertices=int(used_cols[i]), weight_mass=round(float(mass_cols[i]), 3)) for i in range(51)]
-    aux_used = {r["fn_id"]: r["vertices"] for r in used_bones if r["fn_id"] in [58, 59, 60, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 120, 121, 122, 123, 130, 131, 132, 133, 134]}
+                       vertices=int(used_cols[i]), weight_mass=round(float(mass_cols[i]), 3)) for i in range(nb)]
+    aux_used = {r["fn_id"]: r["vertices"] for r in used_bones if r["fn_id"] in AUX_FN_IDS}
     report = dict(
-        sha256=sha256_bytes(blob), bytes=len(blob), bones=51, meshes=len(chk.meshes),
+        sha256=sha256_bytes(blob), bytes=len(blob), bones=nb, meshes=len(chk.meshes),
+        active_mat_hash=mat_hash, hand_mode=mode,
         vertices=sum(p["vertices"] for p in part_stats), triangles=int(chk.faces.size // 3),
         parts=part_stats, used_bone_count=int(sum(1 for r in used_bones if r["vertices"] > 0)),
         used_bones=used_bones, aux_used=aux_used, aux_log=aux_log,
+        aux_available=sorted(fn for fn in AUX_FN_IDS if fn in byfn),
+        aux_folded=sorted(fn for fn in AUX_FN_IDS if fn not in byfn),
+        finger_route_bones=sorted(finger_route.values(), key=lambda r: r["fn_id"]),
         weight_loss_max=float(removed.max()), weight_loss_mean=float(removed.mean()),
         bounds=[pos[live].min(0).tolist(), pos[live].max(0).tolist()],
         live_vertices=int(live.sum()), source_vertices=int(N),
@@ -415,7 +563,7 @@ def build_hands(source, rig, rig_result, target, parts, hand_templates, hand_atl
         A, B, C_tgt = target.coords[f"{s}_humerus"], target.coords[f"{s}_forearm"], target.coords[f"{s}_wrist"]
         scale = float(rig_result.info["scale"])
         from ..common.adaptive_rig import rotation_between, normalize_rows
-        u = (b - a) / np.linalg.norm(b - a)
+        u = (c_src - b) / np.linalg.norm(c_src - b)
         U = (C_tgt - B) / np.linalg.norm(C_tgt - B)
         R = rotation_between(u, U)
         M = R * scale
@@ -439,6 +587,19 @@ def build_hands(source, rig, rig_result, target, parts, hand_templates, hand_atl
         tdoc = model.from_mod(tm)
         t_byfn = {bb.fn_id: bb.index for bb in tdoc.bones}
         assert len(tdoc.bones) == 17
+        orig_mats = list(tdoc.materials)
+        chosen_hash = hand_templates[side].get("material_hash")
+        if chosen_hash not in orig_mats:
+            by_use = {h: 0 for h in orig_mats}
+            for p in tdoc.parts:
+                if not p.is_shadow:
+                    by_use[orig_mats[p.material]] += len(p.pos)
+            chosen_hash = max(orig_mats, key=lambda h: (by_use.get(h, 0), h))
+        chosen_idx = orig_mats.index(chosen_hash)
+        donor_parts = [p for p in tdoc.parts if p.material == chosen_idx]
+        tp = _choose_donor_part(donor_parts or tdoc.parts,
+                                preferred_material=(chosen_idx if donor_parts else None), model_mod=model)
+        out_fmt = model.choose_format(True, 4, 1, False, False)
         joints = {fn["root"]: np.zeros(3)}
         tips = {}
         simple = {}       # source bone -> list of (fn, fraction)
@@ -546,13 +707,13 @@ def build_hands(source, rig, rig_result, target, parts, hand_templates, hand_atl
             bb.length = float(np.linalg.norm(delta))
             bb.radius = None
             world[bb.index] = wpos
-        tp = tdoc.parts[0]
         part = model.Part(
             name=f"Hand_{side}", pos=both(gp), faces=tri,
             nrm=np.vstack([gn, -gn]), tan=np.vstack([tang, tang]), tsign=np.r_[tsign, -tsign],
             uvs=[both(uv_h)], ids=np.vstack([top, top]), w=np.vstack([ws, ws]),
-            fmt=tp.fmt, group=tp.group, material=tp.material, lod=tp.lod, lod_mask=tp.lod_mask,
-            unk3=tp.unk3, wd_infl=tp.wd_infl, wd_flags=tp.wd_flags, wd_hi=tp.wd_hi)
+            fmt=out_fmt, group=tp.group, material=0, lod=tp.lod, lod_mask=tp.lod_mask,
+            unk3=tp.unk3, wd_infl=4, wd_flags=tp.wd_flags, wd_hi=tp.wd_hi)
+        tdoc.materials = [chosen_hash]
         tdoc.parts = [part]
         tdoc.groups = {}
         packed = model.to_mod(tdoc)
@@ -561,6 +722,7 @@ def build_hands(source, rig, rig_result, target, parts, hand_templates, hand_atl
         errors = validate.validate(chk)
         assert not errors, errors[:5]
         assert chk.boneCount == 17 and len(chk.meshes) == 1
+        assert chk.materials == [chosen_hash] and all(m.material == 0 for m in chk.meshes)
         dec = mod211.decode_vertices(chk, 0)
         dw, did = dec["w"], dec["ids"]
         assert dw.min() >= -1e-7 and dw.max() <= 1.000001 and np.allclose(dw.sum(1), 1, atol=1e-6)
@@ -576,6 +738,9 @@ def build_hands(source, rig, rig_result, target, parts, hand_templates, hand_atl
         assert used == 17, (side, used, bone_stats)
         result[side] = dict(
             mod_blob=blob, sha256=sha256_bytes(blob), bytes=len(blob), fn_order=[b.fn_id for b in tdoc.bones],
+            material_hash=int(chosen_hash),
+            bm_name=hand_templates[side].get("bm_name"),
+            nm_name=hand_templates[side].get("nm_name"),
             joints={str(k): v.tolist() for k, v in joints.items()},
             tip_joints={k: [float(x) for x in v] for k, v in tips.items()},
             bone_stats=bone_stats, used=used, vertices=int(len(dec["w"])), triangles=int(chk.faces.size // 3),

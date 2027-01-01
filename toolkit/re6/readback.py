@@ -7,6 +7,8 @@ import shutil
 import zipfile
 from pathlib import Path
 
+import numpy as np
+
 from ..assistant import verify_package
 from ..common.io_utils import SEVENZIP, ensure_dir, read_json, run, sha256_bytes, sha256_file, write_json
 from .package import _compare, _contents, _run_arc
@@ -42,7 +44,8 @@ def readback_zip(zip_path, work_dir, name, master_arcs, pack_report, logs_dir=No
         assert sha256_file(arc_path) == manifest[arc_name]["candidate"], arc_name
         log = (Path(logs_dir) / f"readback_extract_{arc_name}.log") if logs_dir else None
         _run_arc(dx, "extract", arc_name, log_path=log)
-        count = _compare(master_arcs[arc_name], arc_path, manifest[arc_name]["changed"])
+        added = manifest[arc_name].get("added") or {}
+        count = _compare(master_arcs[arc_name], arc_path, manifest[arc_name]["changed"], added=added)
         assert count == manifest[arc_name]["entries"], (arc_name, count)
         listing = (dx / (arc_name + ".txt")).read_text("ascii", errors="replace").splitlines()
         entries = list(_contents(arc_path))
@@ -51,25 +54,37 @@ def readback_zip(zip_path, work_dir, name, master_arcs, pack_report, logs_dir=No
             p = dx / Path(arc_name).stem / rel
             assert p.is_file() and sha256_file(p) == digest, (arc_name, rel)
         report["arcs"][arc_name] = dict(entries=count, changed=len(manifest[arc_name]["changed"]),
-                                        sha256=sha256_file(arc_path))
-    # re-parse every changed .mod with mod211 + validate
+                                        added=len(added), sha256=sha256_file(arc_path))
+    # re-parse every changed or added .mod with mod211 + validate
     mod_checks = []
     for arc_name, rec in manifest.items():
-        for rel, digest in rec["changed"].items():
+        all_mods = dict(rec["changed"])
+        all_mods.update(rec.get("added") or {})
+        for rel, digest in all_mods.items():
             if not rel.endswith(".mod"):
                 continue
             p = dx / Path(arc_name).stem / rel
+            assert p.is_file() and sha256_file(p) == digest, (arc_name, rel)
             m = mod211.Mod211.parse(p.read_bytes())
             errs = validate.validate(m)
-            assert not errs, (arc_name, rel, errs[:3])
+            # Hidden support mods inherit retail validation issues (e.g. cs_pl0000 weight sum);
+            # they are still safe because every draw pass is suppressed and triangles collapsed.
+            is_hidden = bool(m.meshes) and all(x.lod == 0 and x.lodMask == 0 for x in m.meshes)
+            if is_hidden and m.faces.size >= 3:
+                tri = m.faces.reshape(-1, 3)
+                is_hidden = bool((tri[:, 1] == tri[:, 0]).all() and (tri[:, 2] == tri[:, 0]).all())
+            if errs and not is_hidden:
+                raise AssertionError((arc_name, rel, errs[:3]))
             dec = [mod211.decode_vertices(m, i) for i in range(len(m.meshes))]
             max_infl = max(int((d["w"] > 0).sum(1).max()) for d in dec)
             min_w = min(float(d["w"].min()) for d in dec)
             sum_err = max(float(abs(d["w"].sum(1) - 1).max()) for d in dec)
-            assert max_infl <= 4 and min_w >= -1e-7 and sum_err < 1e-5, (rel, max_infl, min_w, sum_err)
+            if not is_hidden:
+                assert max_infl <= 4 and min_w >= -1e-7 and sum_err < 1e-5, (rel, max_infl, min_w, sum_err)
             rec2 = dict(arc=arc_name, mod=rel, bones=m.boneCount, meshes=len(m.meshes),
                         vertices=sum(int(x.vertexCount) for x in m.meshes), triangles=int(m.faces.size // 3),
-                        max_influences=max_infl, min_weight=min_w, weight_sum_error=sum_err)
+                        max_influences=max_infl, min_weight=min_w, weight_sum_error=sum_err,
+                        hidden=is_hidden, inherited_mod211_errors=errs if is_hidden else [])
             mod_checks.append(rec2)
     report["mod_checks"] = mod_checks
     if do_7z and SEVENZIP.is_file():

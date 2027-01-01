@@ -11,26 +11,24 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parents[1]))
 from bl_common import load_re_mesh_editor
+from toolkit.re4r.slots import mdf_rel, mesh_rel, normalize_slot
 
-TEMPLATE_RELS = {
-    "body": "natives/STM/_Chainsaw/Character/ch/cha0/cha000/00/cha000_00.mesh.221108797",
-    "face": "natives/STM/_Chainsaw/Character/ch/cha0/cha000/10/cha000_10.mesh.221108797",
-    "hair": "natives/STM/_Chainsaw/Character/ch/cha0/cha000/20/cha000_20.mesh.221108797",
-}
-TEMPLATE_MDFS = {
-    "body": "natives/STM/_Chainsaw/Character/ch/cha0/cha000/00/cha000_00.mdf2.32",
-    "face": "natives/STM/_Chainsaw/Character/ch/cha0/cha000/10/cha000_10.mdf2.32",
-    "hair": "natives/STM/_Chainsaw/Character/ch/cha0/cha000/20/cha000_20.mdf2.32",
-}
+TEMPLATE_RELS = {}
+TEMPLATE_MDFS = {}
 
 
-def main(main_dir, out_json):
+def main(main_dir, out_json, slot="cha0"):
     rem = load_re_mesh_editor()
     main_dir = Path(main_dir)
-    out = {"templates": {}, "mdfs": {}}
-    for kind, rel in TEMPLATE_RELS.items():
+    slot = normalize_slot(slot or "cha0")
+    template_rels = {kind: mesh_rel(slot, kind) for kind in ("body", "face", "hair")}
+    template_mdfs = {kind: mdf_rel(slot, kind) for kind in ("body", "face", "hair")}
+    out = {"templates": {}, "mdfs": {}, "slot": slot}
+    for kind, rel in template_rels.items():
         rm = rem["readREMesh"](str(main_dir / rel), None)
         pm = rem["ParsedREMesh"](); pm.ParseREMesh(rm)
         sk = pm.skeleton
@@ -60,7 +58,7 @@ def main(main_dir, out_json):
     out["face_bbox"] = [bmin.tolist(), bmax.tolist()]
     out["face_material_name"] = big["name"]
     # MDF template materials (for choosing face template slot etc.)
-    for kind, rel in TEMPLATE_MDFS.items():
+    for kind, rel in template_mdfs.items():
         mdf = rem["readMDF"](str(main_dir / rel))
         out["mdfs"][kind] = [dict(index=i, name=m.materialName, mmtr=m.mmtrPath,
                                   textures=[(t.textureType, t.texturePath) for t in m.textureList][:4])
@@ -70,15 +68,13 @@ def main(main_dir, out_json):
 
 
 def rels_for_slot(slot):
-    return ({kind: f"natives/STM/_Chainsaw/Character/ch/{slot}/{slot}00/{sub}/{slot}00_{sub}.mesh.221108797"
-             for kind, sub in (("body", "00"), ("face", "10"), ("hair", "20"))},
-            {kind: f"natives/STM/_Chainsaw/Character/ch/{slot}/{slot}00/{sub}/{slot}00_{sub}.mdf2.32"
-             for kind, sub in (("body", "00"), ("face", "10"), ("hair", "20"))})
+    slot = normalize_slot(slot)
+    return ({kind: mesh_rel(slot, kind) for kind in ("body", "face", "hair")},
+            {kind: mdf_rel(slot, kind) for kind in ("body", "face", "hair")})
 
 
 if __name__ == "__main__":
     argv = sys.argv[sys.argv.index("--") + 1:]
-    template_rels, template_mdfs = rels_for_slot(argv[2] if len(argv) > 2 else "cha0")
-    TEMPLATE_RELS = template_rels
-    TEMPLATE_MDFS = template_mdfs
-    main(argv[0], argv[1])
+    slot = argv[2] if len(argv) > 2 else "cha0"
+    TEMPLATE_RELS, TEMPLATE_MDFS = rels_for_slot(slot)
+    main(argv[0], argv[1], slot)

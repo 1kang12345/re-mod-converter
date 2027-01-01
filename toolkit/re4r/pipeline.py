@@ -21,9 +21,7 @@ from ..common.source import SourceData
 from ..re6.pipeline import parse_translucent_overrides
 from .package import audit_zip, find_master_components, stage_package, zip_package
 from .prepare import prepare_re4r, sanitize_key
-
-SLOT_BY_TARGET = {"leon": "cha0", "ashley": "cha1", "luis": "cha2", "ada": "cha3",
-                  "krauser": "cha4", "hunk": "cha5", "wesker": "cha6"}
+from .slots import SLOT_BY_TARGET, normalize_target, resolve_slot
 
 
 def extract_zip(zip_path, dest):
@@ -50,19 +48,21 @@ def build_target_from_template(template_info):
     return target_from_roles(T, face_center=template_info["face_center"], name="re4r:humanoid-template")
 
 
-def run_pipeline(source_pmx, target_char, master_zip, out_dir, name=None, version="0.2-RC2",
+def run_pipeline(source_pmx, target_char, master_zip, out_dir, name=None, version="0.3-RC3",
                  strategy="fit_target", translucent="", reuse_export=False, reuse_templates=False,
                  skip_render=False, samples=32, shots=None, installed_ini=None, do_assistant=True,
-                 author="Universal toolkit", render_only=False):
+                 author="Universal toolkit", render_only=False, physics="auto",
+                 liltoon_shadow="pink", cutscene_guard=False):
     t0 = time.time()
     source_pmx = str(Path(source_pmx).resolve()); master_zip = str(Path(master_zip).resolve())
     out = ensure_dir(out_dir); work = ensure_dir(out / "work"); reports = ensure_dir(out / "reports")
     logs = ensure_dir(out / "logs"); dist = ensure_dir(out / "dist"); compare = ensure_dir(out / "compare")
     prefix = sanitize_key(Path(source_pmx).stem)
-    tgt_l = str(target_char).lower()
-    slot = SLOT_BY_TARGET.get(tgt_l, tgt_l if tgt_l.startswith("cha") else "cha0")
+    tgt_l = normalize_target(str(target_char))
+    slot = None  # resolved from target + extracted master slot directories below
     name = name or f"{prefix}_RE4R_{tgt_l.upper()}_v{version}"
     addon_name = f"{name} (LILTOON)"
+    guard_name = f"{name} (Cutscene Guard)" if cutscene_guard else None
     log = {}
     if render_only and (reports / "pipeline.json").is_file():
         log = json.loads((reports / "pipeline.json").read_text("utf-8"))
@@ -79,6 +79,7 @@ def run_pipeline(source_pmx, target_char, master_zip, out_dir, name=None, versio
         print("[re4r] extracting master zip ...", flush=True)
         extract_zip(master_zip, master_extract)
     master_name, master_main, master_addon_dir_name, master_addon = find_master_components(master_extract)
+    slot = resolve_slot(target_char, master_main, default="cha0")
     templ_json = work / "template_info.json"
     if not (reuse_templates and templ_json.is_file()):
         print("[re4r] extracting template skeleton/materials (Blender) ...", flush=True)
@@ -130,25 +131,47 @@ def run_pipeline(source_pmx, target_char, master_zip, out_dir, name=None, versio
         if prep.exists():
             shutil.rmtree(prep)
         prep.mkdir(parents=True)
-        meta = prepare_re4r(prep, src, res, parts, template_info, prefix, strategies, model_name=src.meta.get("name"))
+        meta = prepare_re4r(prep, src, res, parts, template_info, prefix, strategies,
+                            model_name=src.meta.get("name"), physics=physics, slot=slot)
         log["prepare"] = dict(textures=len(meta["textures"]), uv_regression=meta["uv_regression"],
                               face_normal_smoothing=meta["face_normal_smoothing"],
                               groups={k: len(meta["kinds"][k]["submeshes"]) for k in meta["kinds"]},
-                              material_names={k: meta["kinds"][k]["materials"] for k in meta["kinds"]})
+                              material_names={k: meta["kinds"][k]["materials"] for k in meta["kinds"]},
+                              physics=meta.get("physics", {}).get("counts"),
+                              physics_scale=meta.get("physics", {}).get("collision_scale"))
+        if meta.get("physics", {}).get("enabled"):
+            pm = meta["physics"]
+            log["physics"] = dict(
+                enabled=True, counts=pm["counts"], collision_scale=pm["collision_scale"],
+                target_hip_height=pm["target_hip_height"], root_gap_threshold=pm["root_gap_threshold"],
+                files=pm["files"], validation=pm["validation"],
+                chains=[dict(chain_id=c["chain_id"], kind=c["kind"], preset=c["preset"],
+                             mesh=c["mesh"], root_parent=c["root_parent"], end_name=c["end_name"],
+                             nodeCount=c["nodeCount"], source_bones=[b["name"] for b in c["source_bones"]])
+                        for c in pm["chains"]],
+                links=pm["links"])
+        else:
+            log["physics"] = dict(enabled=False)
         # 6) Blender: write meshes, convert textures, build MDFs
         print("[re4r] writing .mesh files (Blender) ...", flush=True)
-        run_blender(ROOT / "toolkit/re4r/bl_write_meshes.py", [str(prep), str(prep / "mesh_out")], log_path=logs / "write_meshes.log")
+        run_blender(ROOT / "toolkit/re4r/bl_write_meshes.py", [str(prep), str(prep / "mesh_out"), slot],
+                    log_path=logs / "write_meshes.log")
         print("[re4r] converting textures PNG -> BC7 DDS -> .tex (Blender) ...", flush=True)
         run_blender(ROOT / "toolkit/re4r/bl_convert_textures.py", [str(prep), str(prep / "tex_out"), str(prep / "tex_dds")], log_path=logs / "convert_textures.log")
         print("[re4r] building base + LIL_TOON MDFs (Blender) ...", flush=True)
-        run_blender(ROOT / "toolkit/re4r/bl_build_mdfs.py", [str(prep), str(master_main), str(master_addon), str(prep / "mdf_out"), str(templ_json)], log_path=logs / "build_mdfs.log")
+        run_blender(ROOT / "toolkit/re4r/bl_build_mdfs.py", [str(prep), str(master_main),
+                                                             str(master_addon or master_main), str(prep / "mdf_out"),
+                                                             str(templ_json), str(liltoon_shadow), slot],
+                    log_path=logs / "build_mdfs.log")
         # 7) stage package
         print("[re4r] staging Fluffy main + addon ...", flush=True)
+        physics_tag = " + auto physics chains" if physics == "auto" else ""
+        guard_tag = " + Cutscene Guard addon" if cutscene_guard else ""
         manifest = stage_package(prep, master_extract, work_pkg, name, addon_name=addon_name, version=version,
-                                 description=f"Replace {tgt_l} ({slot}) with {src.meta.get('name') or prefix}. Static body/face/hair; LILTOON addon optional.",
-                                 author=author, slot=slot)
+                                 description=f"Replace {tgt_l} ({slot}) with {src.meta.get('name') or prefix}. Static body/face/hair{physics_tag}{guard_tag}; LILTOON addon optional.",
+                                 author=author, slot=slot, cutscene_guard=cutscene_guard)
         log["stage"] = {k: (len(v) if isinstance(v, list) else v) for k, v in manifest.items() if k not in ("files",)}
-        # 8) installed simulation (Fluffy order: main then addon overwrites)
+        # 8) installed simulation (Fluffy order: main then addon overwrites, then guard files)
         sim = work / "installed_sim"
         if sim.exists():
             shutil.rmtree(sim)
@@ -158,10 +181,16 @@ def run_pipeline(source_pmx, target_char, master_zip, out_dir, name=None, versio
                 dst = sim / f.relative_to(work_pkg / addon_name)
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(f, dst)
+        if cutscene_guard and guard_name:
+            # guard dir is a separate Fluffy component; keep sim focused on the visual main+addon overlay
+            pass
     else:
         sim = work / "installed_sim"
         addon_name = f"{name} (LILTOON)"
         assert sim.is_dir(), "render_only requires an existing installed_sim"
+        extra_only = [d.name for d in work_pkg.iterdir() if d.is_dir() and d.name not in (name, addon_name)] if work_pkg.is_dir() else []
+        if extra_only and not guard_name:
+            guard_name = extra_only[0]
 
     # 9) Blender readback + renders
     if not skip_render:
@@ -184,9 +213,15 @@ def run_pipeline(source_pmx, target_char, master_zip, out_dir, name=None, versio
                 shutil.copyfile(front_png, d / "preview.png")
     print("[re4r] zipping + final audit ...", flush=True)
     zip_path = dist / f"{name}.zip"
-    zip_package(work_pkg, name, addon_name, zip_path)
+    extra_comps = [guard_name] if (guard_name and (work_pkg / guard_name).is_dir()) else []
+    zip_package(work_pkg, name, addon_name, zip_path, extra_components=extra_comps)
     prep_for_audit = prep if prep.is_dir() else None
-    audit = audit_zip(zip_path, work_pkg, name, addon_name, prep_dir=prep_for_audit, installed_ini=installed_ini, prefix=prefix)
+    audit = audit_zip(zip_path, work_pkg, name, addon_name, prep_dir=prep_for_audit,
+                      installed_ini=installed_ini, prefix=prefix, extra_addons=extra_comps, slot=slot)
+    if extra_comps:
+        log["cutscene_guard"] = dict(component=extra_comps[0],
+                                     files=["reframework/autorun/Cutscene_Neck.lua",
+                                            "reframework/autorun/Cutscene_Feet.lua"])
     log["zip"] = str(zip_path); log["zip_sha256"] = sha256_file(zip_path); log["zip_bytes"] = zip_path.stat().st_size
     log["audit"] = {k: v for k, v in audit.items() if k not in ("mesh_build_report", "texture_conversion", "uv_regression")}
     if do_assistant:
@@ -212,13 +247,20 @@ def main(argv=None):
     ap.add_argument("--installed-ini", default=None)
     ap.add_argument("--no-assistant", action="store_true")
     ap.add_argument("--render-only", action="store_true")
+    ap.add_argument("--physics", choices=["auto", "off"], default="auto",
+                    help="RE4R: auto-generate .chain.53 physics from weighted PMX bone chains, or off")
+    ap.add_argument("--liltoon-shadow", choices=["pink", "neutral"], default="pink",
+                    help="RE4R LILTOON shadow tint preset (default pink = Timeless anti-dirty skin shadow)")
+    ap.add_argument("--cutscene-guard", action="store_true",
+                    help="RE4R: bundle optional Cutscene Guard addon (Cutscene_Neck / Cutscene_Feet Lua)")
     args = ap.parse_args(argv)
     log = run_pipeline(args.source, args.target, args.master, args.out, name=args.name, version=args.version,
                        strategy=args.proportion, translucent=args.translucent, reuse_export=args.reuse_export,
                        reuse_templates=args.reuse_templates, skip_render=args.skip_render, samples=args.samples,
                        shots=[s.strip() for s in args.shots.split(",")] if args.shots else None,
                        installed_ini=args.installed_ini, do_assistant=not args.no_assistant,
-                       render_only=args.render_only)
+                       render_only=args.render_only, physics=args.physics,
+                       liltoon_shadow=args.liltoon_shadow, cutscene_guard=args.cutscene_guard)
     print(json.dumps({"zip": log.get("zip"), "sha256": log.get("zip_sha256")}, ensure_ascii=False))
 
 

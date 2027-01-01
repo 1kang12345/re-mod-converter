@@ -14,8 +14,11 @@ from PIL import Image
 from ..common.adaptive_rig import texture_for_material
 from ..common.io_utils import ensure_dir, read_json, write_json
 from ..common.source import canonical_role
+from . import chain_gen as chain
+from .slots import chain_canonical, normalize_slot
 
 FINGER_NAME = {"thumb": "Thumb", "index": "Index", "middle": "Middle", "ring": "Ring", "little": "Pinky"}
+HIP_TORSO_TEMPLATES = {"Hip", "Spine_0", "Spine_1", "Spine_2", "Chest"}
 
 
 def role_to_template(raw_role):
@@ -84,15 +87,395 @@ def top4_rows(W, idx=None):
     return order.astype(np.int64), ws
 
 
+def compute_target_hip_height(source, rig_result):
+    """Effective target hip height (metres) used to scale the collider cage.
+
+    Uses the rig's own uniform scale applied to the source hip landmark, so a taller
+    character receives a proportionally larger cage (reference Tinsley hip = 1.1254 m).
+    """
+    info = rig_result.info or {}
+    src_lm = info.get("src_landmarks") or {}
+    hip_y = float((src_lm.get("hips") or [0.0, 0.0, 0.0])[1])
+    scale = float(info.get("scale", 1.0))
+    val = hip_y * scale
+    if not math.isfinite(val) or val <= 0.2:
+        val = chain.REFERENCE_HIP_HEIGHT
+    return float(val)
+
+
+def _template_parent_map(template_info, kinds=("body", "hair")):
+    """Return {boneName: parentName} for template meshes (union of requested kinds)."""
+    bones = {}
+    for kind in kinds:
+        bl = template_info["templates"][kind]["bones"]
+        idx_name = {int(b["index"]): b["name"] for b in bl}
+        for b in bl:
+            bones[str(b["name"])] = idx_name.get(int(b["parent"]), None)
+    return bones
+
+
+def extract_physics_plan(source, rig_result, template_info, target_hip_height, prep_dir=None, parts=None,
+                         slot="cha0"):
+    """Automatically extract weighted non-humanoid PMX sub-bone trees into physics chains.
+
+    * Branching trees are split into independent linear chains (every chain has one
+      single-parent path and its own appended ``*_End`` bone).
+    * Chains attached under Head -> hair mesh (``PH_20_hair_*``);
+      attached under Hip/Spine_0/Spine_1/Spine_2/Chest -> skirt/cape (``PH_00_skirt_*`` /
+      ``PH_00_cape_*``); other main bones -> ornament (``PH_00_orn_*``).
+    * Writes the target slot's canonical chain files (e.g. ``cha000_00/20.chain.53`` or
+      ``cha300_00/20.chain.53``) and validates them against the extended skeleton.
+    """
+    slot = normalize_slot(slot)
+    chain_base = {tag: f"{chain_canonical(slot, tag)}" for tag in ("body", "hair")}
+    nb = len(source.bones)
+    tpl_names = set()
+    for kind in ("body", "hair", "face"):
+        for b in template_info["templates"][kind]["bones"]:
+            tpl_names.add(b["name"])
+    main_tmpl = [role_to_template(source.role_of_bone[i]) for i in range(nb)]
+    is_main = [bool(source.role_method[i] == "direct" and main_tmpl[i] in tpl_names) for i in range(nb)]
+    children = [[] for _ in range(nb)]
+    for i, b in enumerate(source.bones):
+        p = int(b["parent"])
+        if 0 <= p < nb:
+            children[p].append(i)
+    for ch in children:
+        ch.sort(key=lambda j: source.bones[j]["name"])
+
+    # weighted mass per source bone (ignore face-rigid vertices: they stay 100% Head)
+    allowed_v = np.ones(len(source.v), dtype=bool)
+    face_set = set((parts or {}).get("groups", {}).get("face", []))
+    if face_set:
+        allowed_v[:] = False
+        for mi in range(len(source.materials)):
+            if mi in face_set:
+                continue
+            m = source.materials[mi]
+            f = source.faces[m["start"]:m["end"]]
+            if len(f):
+                allowed_v[f.ravel()] = True
+    bone_mass = np.zeros(nb, dtype=np.float64)
+    for k in range(4):
+        ids_k = source.ids[:, k]; w_k = source.weights[:, k]
+        m = (w_k > 0) & allowed_v
+        if m.any():
+            np.add.at(bone_mass, ids_k[m], w_k[m])
+
+    _main_memo = {}
+
+    def has_main(i, stack=None):
+        if i in _main_memo:
+            return _main_memo[i]
+        if is_main[i]:
+            _main_memo[i] = True
+            return True
+        stack = stack or set()
+        if i in stack:
+            return False
+        stack.add(i)
+        r = any(has_main(c, stack) for c in children[i])
+        stack.discard(i)
+        _main_memo[i] = r
+        return r
+
+    candidate = [bool((not is_main[i]) and (not has_main(i)) and bone_mass[i] > 1e-6) for i in range(nb)]
+    cand_set = {i for i in range(nb) if candidate[i]}
+
+    # nearest candidate ancestor (skip unweighted helper nodes)
+    cand_parent = {}
+    for i in cand_set:
+        p = int(source.bones[i]["parent"]); cp = None; guard = 0
+        while 0 <= p < nb and guard < nb + 5:
+            if p in cand_set:
+                cp = p; break
+            p = int(source.bones[p]["parent"]); guard += 1
+        cand_parent[i] = cp
+    cand_children = {i: [] for i in cand_set}
+    roots = []
+    for i in sorted(cand_set):
+        cp = cand_parent[i]
+        if cp is None:
+            roots.append(i)
+        else:
+            cand_children[cp].append(i)
+    for k in cand_children:
+        cand_children[k].sort(key=lambda j: source.bones[j]["name"])
+
+    _sub_memo = {}
+
+    def sub_stats(i):
+        if i in _sub_memo:
+            return _sub_memo[i]
+        m = float(bone_mass[i]); n = 1
+        for c in cand_children.get(i, []):
+            cm, cn = sub_stats(c); m += cm; n += cn
+        _sub_memo[i] = (m, n)
+        return m, n
+
+    # decompose branching candidate trees into disjoint linear chains
+    paths = []
+
+    def emit_from(start):
+        path = []
+        cur = start
+        while cur is not None:
+            path.append(cur)
+            ch = cand_children.get(cur, [])
+            if not ch:
+                cur = None
+                break
+            heavy = max(ch, key=lambda c: (sub_stats(c)[1], sub_stats(c)[0], source.bones[c]["name"]))
+            for c in ch:
+                if c != heavy:
+                    emit_from(c)
+            cur = heavy
+        paths.append(path)
+
+    for r in sorted(roots, key=lambda j: source.bones[j]["name"]):
+        emit_from(r)
+
+    # keep chains with >= 2 real simulated bones; single-bone leftovers fold to their parent chain
+    kept_paths = [p for p in paths if len(p) >= 2]
+    kept_bone_map = {}
+    # (names assigned below after sorting/classification)
+    def nearest_main(i):
+        cur = int(source.bones[i]["parent"]); guard = 0
+        while 0 <= cur < nb and guard < nb + 5:
+            if is_main[cur] and main_tmpl[cur] in tpl_names:
+                return cur, main_tmpl[cur]
+            cur = int(source.bones[cur]["parent"]); guard += 1
+        # fallback: any ancestor with a mappable template role
+        cur = int(source.bones[i]["parent"]); guard = 0
+        while 0 <= cur < nb and guard < nb + 5:
+            tn = main_tmpl[cur]
+            if tn in tpl_names:
+                return cur, tn
+            cur = int(source.bones[cur]["parent"]); guard += 1
+        return None, None
+
+    raw_chains = []
+    for path in kept_paths:
+        main_idx, tmpl = nearest_main(path[0])
+        if tmpl is None:
+            continue
+        blob = " ".join(source.bones[i]["name"].lower() for i in path)
+        if tmpl == "Head":
+            kind, mesh = "hair", "hair"
+        elif tmpl in HIP_TORSO_TEMPLATES:
+            if any(tok in blob for tok in ("skirt", "dress", "裙", "スカート", "gown", "petticoat")):
+                kind, mesh = "skirt", "body"
+            else:
+                kind, mesh = "cape", "body"
+        else:
+            kind, mesh = "ornament", "body"
+        raw_chains.append(dict(path=path, main_idx=main_idx, root_parent=tmpl,
+                               kind=kind, mesh=mesh, sort_name=source.bones[path[0]]["name"]))
+    # deterministic ordering independent of shuffled PMX bone order
+    raw_chains.sort(key=lambda c: ({"hair": 0, "skirt": 1, "cape": 2, "ornament": 3}[c["kind"]],
+                                   c["sort_name"], len(c["path"])))
+    counters = {"hair": 0, "skirt": 0, "cape": 0, "ornament": 0}
+    prefix_by_kind = {"hair": "PH_20_hair", "skirt": "PH_00_skirt",
+                      "cape": "PH_00_cape", "ornament": "PH_00_orn"}
+
+    # weighted vertex centroid of every candidate bone in converted coordinates
+    cent_sum = {}
+    cent_w = {}
+    for k in range(4):
+        ids_k = source.ids[:, k]; w_k = source.weights[:, k]
+        for b in np.unique(ids_k[w_k > 0]):
+            b = int(b)
+            if b not in cand_set:
+                continue
+            m = (ids_k == b) & (w_k > 0)
+            if b not in cent_sum:
+                cent_sum[b] = np.zeros(3, dtype=np.float64); cent_w[b] = 0.0
+            cent_sum[b] += (rig_result.pos[m] * w_k[m, None]).sum(0)
+            cent_w[b] += float(w_k[m].sum())
+
+    chains_meta = []
+    bones_meta = []
+    source_bone_to_name = {}
+    for rc in raw_chains:
+        path = rc["path"]; kind = rc["kind"]; mesh = rc["mesh"]
+        idx = counters[kind]; counters[kind] += 1
+        prefix = prefix_by_kind[kind]
+        cid = f"{kind}_{idx:02d}"
+        names = [f"{prefix}_{idx:02d}_{j:02d}" for j in range(len(path))]
+        end_name = f"{prefix}_{idx:02d}_End"
+        pts = []
+        for b in path:
+            if b in cent_sum and cent_w[b] > 1e-9:
+                p = cent_sum[b] / cent_w[b]
+            else:
+                p = np.asarray(source.bones[b]["p"], dtype=np.float64)
+            pts.append([float(p[0]), float(p[1]), float(p[2])])
+        # repair degenerate duplicate centroids using neighbour directions
+        for j in range(1, len(pts)):
+            d = np.array(pts[j]) - np.array(pts[j - 1])
+            if float(np.linalg.norm(d)) < 1e-4:
+                pts[j] = list(np.array(pts[j]) + np.array([0.0, -0.02 * (j + 1), 0.0]))
+        seg_lens = [float(np.linalg.norm(np.array(pts[j + 1]) - np.array(pts[j]))) for j in range(len(pts) - 1)]
+        mean_seg = float(np.mean(seg_lens)) if seg_lens else 0.04
+        d_last = np.array(pts[-1]) - np.array(pts[-2]) if len(pts) >= 2 else np.array([0.0, -0.04, 0.0])
+        dn = float(np.linalg.norm(d_last))
+        u = d_last / dn if dn > 1e-9 else np.array([0.0, -1.0, 0.0])
+        ext = max(0.02, min(0.08, 0.45 * mean_seg))
+        end_pos = (np.array(pts[-1]) + u * ext).tolist()
+        if kind == "hair":
+            preset = chain.preset_for_hair_length(len(path))
+        elif kind == "skirt":
+            preset = "skirt"
+        elif kind == "cape":
+            preset = "cape"
+        else:
+            preset = "ornament"
+        root_parent = rc["root_parent"]
+        # bones: root -> tip -> _End
+        for j, (src_b, nm) in enumerate(zip(path, names)):
+            parent = root_parent if j == 0 else names[j - 1]
+            rec = dict(name=nm, parent=parent, pos=pts[j], kind=kind, mesh=mesh,
+                       chain_id=cid, node_index=j, is_end=False, weighted=True,
+                       source_bone=int(src_b), source_name=source.bones[src_b]["name"])
+            bones_meta.append(rec)
+            source_bone_to_name[src_b] = nm
+        bones_meta.append(dict(name=end_name, parent=names[-1], pos=end_pos, kind=kind, mesh=mesh,
+                               chain_id=cid, node_index=len(path), is_end=True, weighted=False,
+                               source_bone=None, source_name=None))
+        chains_meta.append(dict(
+            chain_id=cid, kind=kind, preset=preset, mesh=mesh,
+            file=f"{slot}00_20" if mesh == "hair" else f"{slot}00_00",
+            root_parent=root_parent, end_name=end_name, end_pos=end_pos,
+            bones=pts, source_bones=[dict(index=int(b), name=source.bones[b]["name"], new_name=nm)
+                                     for b, nm in zip(path, names)],
+            bone_names=names, root_pos=pts[0], nodeCount=len(pts) + 1,
+            node_count=len(pts) + 1, end=dict(name=end_name, parent=names[-1], pos=end_pos),
+            points=pts + [end_pos],
+        ))
+
+    # skipped single-bone candidates fold to nearest kept physical ancestor (if any)
+    kept_set = set(source_bone_to_name)
+    skipped_to_name = {}
+    for b in sorted(cand_set - kept_set):
+        cur = cand_parent.get(b); guard = 0; found = None
+        while cur is not None and guard < nb + 5:
+            if cur in source_bone_to_name:
+                found = source_bone_to_name[cur]; break
+            cur = cand_parent.get(cur); guard += 1
+        skipped_to_name[b] = found
+
+    target_hip = float(target_hip_height)
+    collision_scale = chain.collider_scale_for_height(target_hip)
+    body_colliders = chain.build_body_colliders(target_hip)
+    hair_colliders = chain.build_hair_colliders(target_hip)
+    body_chains = [c for c in chains_meta if c["mesh"] == "body"]
+    hair_chains = [c for c in chains_meta if c["mesh"] == "hair"]
+
+    # link planning for garment families (skirt / cape)
+    model_h = float(rig_result.pos[:, 1].max() - rig_result.pos[:, 1].min()) if len(rig_result.pos) else 1.75
+    height_factor = max(0.6, model_h / chain.REFERENCE_CHARACTER_HEIGHT)
+    gap_threshold = 0.45 * height_factor
+    all_links = []
+    for family in ("skirt", "cape"):
+        fam = [c for c in body_chains if c["kind"] == family]
+        fam_input = [dict(end_name=c["end_name"], node_count=c["nodeCount"], root_pos=c["root_pos"])
+                     for c in fam]
+        links = chain.plan_links(fam_input, kind=family, root_gap_threshold=gap_threshold)
+        all_links.extend(links)
+
+    body_doc = chain.build_chain_document(body_chains, body_colliders, links=all_links) if body_chains else None
+    hair_doc = chain.build_chain_document(hair_chains, hair_colliders, links=[]) if hair_chains else None
+
+    # skeleton parent map for validation (template union + new bones)
+    skel = _template_parent_map(template_info, ("body", "hair"))
+    for b in bones_meta:
+        skel[b["name"]] = b["parent"]
+    main_names = {b["name"] for k in ("body", "hair") for b in template_info["templates"][k]["bones"]}
+    validations = {}
+    for tag, doc, allowed_meshes in (("body", body_doc, ("body",)), ("hair", hair_doc, ("hair",))):
+        if doc is None:
+            continue
+        rep = chain.resolve_chain_layout(doc, skel)
+        # every root parent must be a legal main skeleton bone (not a physical/End bone)
+        bad_roots = [g for g in rep["groups"]
+                     if not g["resolvedOk"] or g["rootParentBone"] not in main_names
+                     or str(g["rootParentBone"]).startswith("PH_")]
+        rep["badRootParents"] = bad_roots
+        rep["ok"] = bool(rep["unresolvedGroups"] == 0 and rep["unresolvedLinks"] == 0
+                         and rep["unresolvedCollisions"] == 0 and not bad_roots)
+        if not rep["ok"]:
+            raise RuntimeError(f"generated {tag} chain doc failed self-validation: "
+                               f"groups={rep['unresolvedGroups']} links={rep['unresolvedLinks']} "
+                               f"collisions={rep['unresolvedCollisions']} badRoots={bad_roots[:3]}")
+        validations[tag] = dict(ok=True, unresolvedGroups=rep["unresolvedGroups"],
+                                unresolvedLinks=rep["unresolvedLinks"],
+                                unresolvedCollisions=rep["unresolvedCollisions"],
+                                groups=len(rep["groups"]), links=len(rep["links"]),
+                                collisions=len(rep["collisions"]))
+    files_meta = {}
+    if prep_dir is not None:
+        out_dir = ensure_dir(Path(prep_dir) / "chain_out")
+        for tag, doc, fname in (("body", body_doc, f"{slot}00_00.chain.53"),
+                                ("hair", hair_doc, f"{slot}00_20.chain.53")):
+            if doc is None:
+                continue
+            p = out_dir / fname
+            wr = chain.write_chain_file(p, doc)
+            parsed = chain.parse_chain_file(p)
+            if len(parsed["groups"]) != len(doc["groups"]) or len(parsed["links"]) != len(doc["links"]):
+                raise RuntimeError("chain file re-parse count mismatch")
+            files_meta[tag] = dict(file=fname, path=str(p), bytes=wr["bytes"], sha256=wr["sha256"],
+                                   header={k: parsed["header"][k] for k in
+                                           ("chainGroupCount", "chainSettingsCount",
+                                            "chainModelCollisionCount", "chainLinkCount")},
+                                   groups=len(parsed["groups"]), links=len(parsed["links"]),
+                                   collisions=len(parsed["collisions"]))
+
+    kind_counts = {k: sum(1 for c in chains_meta if c["kind"] == k) for k in ("skirt", "cape", "hair", "ornament")}
+    plan = dict(
+        enabled=True,
+        target_hip_height=target_hip,
+        collision_scale=collision_scale,
+        min_collider_radius=chain.MIN_COLLIDER_RADIUS,
+        root_gap_threshold=gap_threshold,
+        counts=dict(chains=len(chains_meta), hair_chains=len(hair_chains),
+                    body_chains=len(body_chains), links=len(all_links),
+                    physics_bones=len(bones_meta),
+                    weighted_physics_bones=sum(1 for b in bones_meta if b["weighted"]),
+                    end_bones=sum(1 for b in bones_meta if b["is_end"]),
+                    **kind_counts,
+                    colliders_body=len(body_colliders), colliders_hair=len(hair_colliders)),
+        chains=chains_meta,
+        bones=bones_meta,
+        links=[{k: v for k, v in l.items() if k not in ("nodes",)} | {"nodeCount": l["nodeCount"]}
+               for l in all_links],
+        files=files_meta,
+        validation=validations,
+        source_bone_to_name={str(k): v for k, v in source_bone_to_name.items()},
+        skipped_bone_to_name={str(k): v for k, v in skipped_to_name.items() if v is not None},
+    )
+    return plan
+
+
 def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, strategies,
-                 bg_overrides=None, face_smooth_blend=0.35, model_name=None):
-    prep = ensure_dir(prep_dir)
+                 bg_overrides=None, face_smooth_blend=0.35, model_name=None, physics="auto", slot="cha0"):
+    prep = ensure_dir(Path(prep_dir).resolve())
+    slot = normalize_slot(slot)
     tex_png = ensure_dir(prep / "tex_png")
     templates = template_info["templates"]
     body_tpl = templates["body"]
     tpl_bones = {b["name"]: b["index"] for b in body_tpl["bones"]}
     pos = rig_result.pos
     normals = rig_result.normals
+
+    # ---- optional automatic physics extraction (.chain.53 + embedded physics bones)
+    physics_plan = None
+    if physics == "auto":
+        target_hip = compute_target_hip_height(source, rig_result)
+        physics_plan = extract_physics_plan(source, rig_result, template_info, target_hip, prep_dir=prep,
+                                            parts=parts, slot=slot)
+    elif physics != "off":
+        raise ValueError(f"unknown physics mode {physics!r}")
 
     # ---- source bone -> template bone name
     bone_to_name = {}
@@ -103,6 +486,13 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
             bone_to_name[i] = tn
         elif source.bones[i].get("mass", 0) > 0:
             unmapped.append((i, source.bones[i]["name"], raw))
+    # override with kept physics chains and fold skipped single-bone leftovers onto their ancestor
+    if physics_plan:
+        for k, nm in physics_plan["source_bone_to_name"].items():
+            bone_to_name[int(k)] = nm
+        for k, nm in physics_plan["skipped_bone_to_name"].items():
+            bone_to_name[int(k)] = nm
+    unmapped = [u for u in unmapped if u[0] not in bone_to_name]
     if unmapped:
         raise RuntimeError(f"weighted source bones without RE4R template bone: {unmapped[:6]}")
     weighted_bones = sorted(set(int(x) for x in source.ids[source.weights > 0].ravel()))
@@ -110,6 +500,8 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
     if missing:
         raise RuntimeError(f"unmapped weighted source bones: {missing[:8]}")
     name_list, W = target_weights(source, tpl_bones, bone_to_name)
+    physics_name_set = set(physics_plan["source_bone_to_name"].values()) if physics_plan else set()
+    physics_cols = [k for k, nm in enumerate(name_list) if nm in physics_name_set]
 
     # ---- texture keys and PNG generation
     texinfo = source.texture_info()
@@ -184,7 +576,7 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
                           mean_deg=float(ang.mean()), max_deg=float(ang.max()), vertices=int(len(fv)))
 
     arrays = {}
-    out = {"prefix": prefix, "model_name": model_name or source.meta.get("name", ""),
+    out = {"prefix": prefix, "slot": slot, "model_name": model_name or source.meta.get("name", ""),
            "tex_rel_dir": f"_Chainsaw/Character/ch/{prefix}",
            "face_primary_material": int(primary_face) if primary_face is not None else None,
            "face_normal_smoothing": face_stats, "textures": tex_records, "kinds": {}}
@@ -204,7 +596,11 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
             P = pos[vids].astype(np.float32)
             Nn = (smooth_normals if mi == primary_face else normals)[vids].astype(np.float32)
             UV = source.uv[vids].astype(np.float32)
-            if kind == "body":
+            use_skin_weights = (kind == "body")
+            if kind == "hair" and physics_plan and physics_cols:
+                if float(W[np.ix_(vids, physics_cols)].sum(1).max()) > 1e-6:
+                    use_skin_weights = True
+            if use_skin_weights:
                 wid, ww = top4_rows(W, vids)
                 used_cols = sorted(set(int(x) for x in wid[ww > 0].ravel()))
                 colmap = np.zeros(len(name_list), dtype=np.int32)
@@ -215,7 +611,7 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
                 ww_l = ww.astype(np.float32)
                 wnames = [name_list[c] for c in used_cols]
             else:
-                # face / hair: rigid to Head (assert every vertex is fully head-weighted)
+                # face (and hair without physics bones): rigid to Head
                 hm = rig_result.head_mass[vids]
                 if float(hm.min()) < 0.99:
                     raise RuntimeError(f"{kind} material {m['name']} is not 100% head-weighted (min {hm.min():.4f})")
@@ -266,6 +662,15 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
     write_json(prep / "uv_regression.json", uv_regression)
     out["weights"] = dict(target_bone_names=name_list, source_bones_mapped=len(bone_to_name),
                           weighted_source_bones=len(weighted_bones))
+    if physics_plan is not None:
+        slim = {k: v for k, v in physics_plan.items() if k not in ("source_bone_to_name", "skipped_bone_to_name")}
+        out["physics"] = slim
+        print(f"[prepare] physics auto: chains={slim['counts']['chains']} "
+              f"(hair={slim['counts']['hair_chains']} body={slim['counts']['body_chains']}) "
+              f"bones={slim['counts']['physics_bones']} links={slim['counts']['links']} "
+              f"collider_scale={slim['collision_scale']:.4f} hip={slim['target_hip_height']:.4f}m", flush=True)
+    else:
+        out["physics"] = dict(enabled=False, counts=dict(chains=0, physics_bones=0, links=0))
     out["bounds"] = [pos.min(0).tolist(), pos.max(0).tolist()]
     write_json(prep / "prepared.json", out)
     return out

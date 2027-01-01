@@ -21,16 +21,116 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parents[1]))
 from bl_common import load_re_mesh_editor
+from toolkit.re4r.slots import KIND_SUB, normalize_slot
 
 MESH_VER = 221108797
-KIND_DIRS = {"body": "cha000_00", "face": "cha000_10", "hair": "cha000_20"}
+KIND_DIRS = {}
 
 
 def normalize_rows(a, eps=1e-12):
     n = np.linalg.norm(a, axis=1, keepdims=True)
     return a / np.maximum(n, eps)
+
+
+# ------------------------------------------------------------------ skeleton extension helpers
+def _skel_index_maps(skel):
+    name_to_index = {b.boneName: i for i, b in enumerate(skel.boneList)}
+    parent_by_name = {}
+    for b in skel.boneList:
+        pi = b.parentIndex
+        parent_by_name[b.boneName] = skel.boneList[pi].boneName if 0 <= pi < len(skel.boneList) else None
+    return name_to_index, parent_by_name
+
+
+def _union_with_other_skeleton(skel, other_skel):
+    """Append bones of ``other_skel`` missing from ``skel`` (for hair needing full body cage joints)."""
+    existing = {b.boneName for b in skel.boneList}
+    other_by_index = {i: b.boneName for i, b in enumerate(other_skel.boneList)}
+    added_old = []
+    for i, ob in enumerate(other_skel.boneList):
+        if ob.boneName in existing:
+            continue
+        nb = copy.deepcopy(ob)
+        nb.boneIndex = len(skel.boneList)
+        skel.boneList.append(nb)
+        existing.add(nb.boneName)
+        added_old.append((i, ob.boneName))
+    if not added_old:
+        return
+    name_to_index = {b.boneName: i for i, b in enumerate(skel.boneList)}
+    for i, name in added_old:
+        nb = skel.boneList[name_to_index[name]]
+        old_pi = other_skel.boneList[i].parentIndex
+        pname = other_by_index.get(old_pi)
+        nb.parentIndex = name_to_index.get(pname, -1) if pname is not None else -1
+        nb.nextSiblingIndex = -1
+        nb.nextChildIndex = -1
+        nb.symmetryBoneIndex = name_to_index[name]
+
+
+def _add_physics_bones(skel, physics_bones):
+    """Append generated physics bones (root -> tip -> _End) with RE-style matrices and hierarchy."""
+    if not physics_bones:
+        return {}
+    name_to_index = {b.boneName: i for i, b in enumerate(skel.boneList)}
+    template_bone = copy.deepcopy(skel.boneList[0])
+    world_by_name = {}
+    for b in skel.boneList:
+        try:
+            world_by_name[b.boneName] = np.asarray(b.worldMatrix.matrix, dtype=np.float64).reshape(4, 4)
+        except Exception:
+            world_by_name[b.boneName] = np.eye(4)
+    added = {}
+    children_of = {}
+    appended = []
+    for pb in physics_bones:
+        nm = pb["name"]; parent = pb["parent"]
+        if nm in name_to_index:
+            continue  # never duplicate an existing skeleton bone
+        if parent not in name_to_index:
+            raise RuntimeError(f"physics bone {nm}: parent {parent} not in skeleton")
+        nb = copy.deepcopy(template_bone)
+        nb.boneName = nm
+        idx = len(skel.boneList)
+        nb.boneIndex = idx
+        nb.parentIndex = name_to_index[parent]
+        nb.nextSiblingIndex = -1
+        nb.nextChildIndex = -1
+        nb.symmetryBoneIndex = idx
+        nb.useSecondaryWeight = 0
+        nb.boundingBox = None
+        pos = [float(x) for x in pb["pos"]]
+        w = np.eye(4, dtype=np.float64)
+        w[3, 0:3] = pos
+        pw = world_by_name.get(parent)
+        if pw is None:
+            pw = np.eye(4, dtype=np.float64)
+        l = w @ np.linalg.inv(pw)
+        inv = np.linalg.inv(w)
+        nb.worldMatrix.matrix = w.tolist()
+        nb.localMatrix.matrix = l.tolist()
+        nb.inverseMatrix.matrix = inv.tolist()
+        world_by_name[nm] = w
+        skel.boneList.append(nb)
+        name_to_index[nm] = idx
+        added[nm] = idx
+        appended.append(nm)
+        children_of.setdefault(parent, []).append(nm)
+    # self-consistent first-child / next-sibling links among appended new bones
+    sibling_of = {}
+    for parent, kids in children_of.items():
+        for a, b in zip(kids, kids[1:]):
+            sibling_of[a] = b
+    for nm in appended:
+        idx = name_to_index[nm]
+        kids = children_of.get(nm, [])
+        skel.boneList[idx].nextChildIndex = name_to_index[kids[0]] if kids else -1
+        skel.boneList[idx].nextSiblingIndex = name_to_index[sibling_of[nm]] if nm in sibling_of else -1
+    return added
 
 
 def compute_tangents_i8(P, N, UV, F):
@@ -63,19 +163,44 @@ def compute_tangents_i8(P, N, UV, F):
     return np.concatenate([tq, sq[:, None]], axis=1).astype(np.int8), float(np.mean(sign > 0))
 
 
-def main(prep_dir, out_root):
+def main(prep_dir, out_root, slot=None):
     rem = load_re_mesh_editor()
     prep = Path(prep_dir); out_root = Path(out_root)
     meta = json.loads((prep / "prepared.json").read_text("utf-8"))
+    slot = normalize_slot(slot or meta.get("slot") or "cha0")
+    sb = f"{slot}00"
+    kind_dirs = {k: f"{sb}_{sub}" for k, sub in KIND_SUB.items()}
     arr = np.load(prep / "arrays.npz")
-    report = {"meshes": {}, "uv_convention": {}, "max_vertex_count": 0}
+    report = {"meshes": {}, "uv_convention": {}, "max_vertex_count": 0,
+              "physics": {"enabled": bool(meta.get("physics", {}).get("enabled")),
+                          "newBones": 0, "kinds": {}}}
+    phys_meta = meta.get("physics") or {}
+    phys_bones = phys_meta.get("bones", []) if phys_meta.get("enabled") else []
     for kind in ("body", "face", "hair"):
         info = meta["kinds"][kind]
         rm = rem["readREMesh"](info["template_mesh"], None)
         pm = rem["ParsedREMesh"](); pm.ParseREMesh(rm)
         tmpl_skel = copy.deepcopy(pm.skeleton)
+        skeleton_before = len(tmpl_skel.boneList)
+        added_union = 0
+        added_physics = {}
+        if kind in ("body", "hair") and phys_bones:
+            if kind == "hair":
+                body_tmpl_path = meta["kinds"]["body"]["template_mesh"]
+                rm_b = rem["readREMesh"](body_tmpl_path, None)
+                pm_b = rem["ParsedREMesh"](); pm_b.ParseREMesh(rm_b)
+                _union_with_other_skeleton(tmpl_skel, pm_b.skeleton)
+                added_union = len(tmpl_skel.boneList) - skeleton_before
+            added_physics = _add_physics_bones(tmpl_skel, phys_bones)
+            report["physics"]["kinds"][kind] = dict(before=skeleton_before, unionAdded=added_union,
+                                                    physicsAdded=len(added_physics),
+                                                    after=len(tmpl_skel.boneList))
         tname_to_idx = {b.boneName: b.boneIndex for b in tmpl_skel.boneList}
         sub_specs = info["submeshes"]
+        missing_names = sorted({nm for sp in sub_specs for nm in sp["weighted_names"]
+                                if nm not in tname_to_idx})
+        if missing_names:
+            raise RuntimeError(f"{kind}: weighted bones missing from embedded skeleton: {missing_names[:6]}")
         weighted_names = sorted({nm for sp in sub_specs for nm in sp["weighted_names"]},
                                 key=lambda nm: tname_to_idx[nm])
         remap_slot = {nm: i for i, nm in enumerate(weighted_names)}
@@ -161,8 +286,8 @@ def main(prep_dir, out_root):
         sp_.x, sp_.y, sp_.z, sp_.r = float(c[0]), float(c[1]), float(c[2]), float(np.max(np.linalg.norm(all_P - c, axis=1)))
         pm.boundingSphere = sp_
         out_mesh = rem["ParsedREMeshToREMesh"](pm, MESH_VER)
-        outdir = out_root / KIND_DIRS[kind]; outdir.mkdir(parents=True, exist_ok=True)
-        outp = outdir / f"{KIND_DIRS[kind]}.mesh.{MESH_VER}"
+        outdir = out_root / kind_dirs[kind]; outdir.mkdir(parents=True, exist_ok=True)
+        outp = outdir / f"{kind_dirs[kind]}.mesh.{MESH_VER}"
         rem["writeREMesh"](out_mesh, str(outp))
         blob = outp.read_bytes()
         # ---------------- file-level UV regression check
@@ -188,10 +313,11 @@ def main(prep_dir, out_root):
         print(f"[meshes] {kind}: {len(blob)} bytes, materials={len(info['materials'])}, "
               f"verts={report['meshes'][kind]['vertices']}, tris={report['meshes'][kind]['triangles']}, "
               f"uv err={max_err:.2e}")
+    report["physics"]["newBones"] = len(phys_bones)
     (prep / "mesh_build_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), "utf-8")
     print("[meshes] BUILD OK", out_root)
 
 
 if __name__ == "__main__":
     argv = sys.argv[sys.argv.index("--") + 1:]
-    main(argv[0], argv[1])
+    main(argv[0], argv[1], argv[2] if len(argv) > 2 else None)

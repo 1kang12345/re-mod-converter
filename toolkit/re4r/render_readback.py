@@ -159,6 +159,44 @@ for o in meshes:
 assert len(meshes) == expected_mesh_count, (len(meshes), expected_mesh_count)
 assert unweighted == 0 and neg == 0 and maxinfl <= 4 and maxsumerr < 0.01, (unweighted, neg, maxinfl, maxsumerr)
 
+# ---- physics bone / weight verification (auto-generated .chain.53 chains)
+PHYS = META.get("physics") or {}
+phys_report = {"enabled": bool(PHYS.get("enabled"))}
+if PHYS.get("enabled"):
+    expected_bones = [b["name"] for b in PHYS.get("bones", [])]
+    weighted_expected = [b["name"] for b in PHYS.get("bones", []) if b.get("weighted")]
+    end_bones = [b["name"] for b in PHYS.get("bones", []) if b.get("is_end")]
+    arm_bone_names = {b.name for b in arm.data.bones}
+    missing_arm = [n for n in expected_bones if n not in arm_bone_names]
+    assert not missing_arm, ("physics bones missing from imported armature", missing_arm[:8])
+    group_counts = {}
+    group_weight_sum = {}
+    for o in meshes:
+        vg_names = [g.name for g in o.vertex_groups]
+        for v in o.data.vertices:
+            for g in v.groups:
+                if g.weight > 1e-6:
+                    nm = vg_names[g.group]
+                    group_counts[nm] = group_counts.get(nm, 0) + 1
+                    group_weight_sum[nm] = group_weight_sum.get(nm, 0.0) + float(g.weight)
+    missing_weights = [n for n in weighted_expected if group_counts.get(n, 0) == 0]
+    assert not missing_weights, ("physics bones have empty vertex groups", missing_weights[:8])
+    end_with_weights = [n for n in end_bones if group_counts.get(n, 0) > 0]
+    assert not end_with_weights, ("_End bones must carry zero skin weight", end_with_weights[:8])
+    phys_report.update(
+        expectedBones=len(expected_bones),
+        presentInArmature=len(expected_bones) - len(missing_arm),
+        weightedBones=len(weighted_expected),
+        weightedBonesWithVertices=len(weighted_expected) - len(missing_weights),
+        endBones=len(end_bones),
+        endBonesWithZeroWeight=len(end_bones) - len(end_with_weights),
+        armatureBoneCount=len(arm.data.bones),
+        perBoneVertexCounts={n: group_counts.get(n, 0) for n in weighted_expected},
+    )
+    print(f"[readback] physics: bones={len(expected_bones)} in_armature={phys_report['presentInArmature']} "
+          f"weighted_nonempty={phys_report['weightedBonesWithVertices']}/{len(weighted_expected)} "
+          f"end_zero_weight={phys_report['endBonesWithZeroWeight']}/{len(end_bones)}")
+
 # material → texture key map
 name_to_key = {}
 for kind in ("body", "face", "hair"):
@@ -386,6 +424,7 @@ report = dict(meshes=len(meshes), armatures=[(a.name, len(a.data.bones)) for a i
               materialsWithPreview=len(name_to_key), maxInfluences=maxinfl, maxWeightSumError=maxsumerr,
               unweightedVertices=unweighted, negativeWeights=neg, warnings=warnings,
               uv_upright_check=uv_check, tex_roundtrip=TEXRT, bounds_z=[zmin, zmax], scale_k=K,
+              physics=phys_report,
               pose_check=dict(rest_L_MiddleF3=list(rest_tip), curled_L_MiddleF3=list(curl_tip),
                               posed_L_MiddleF3=list(pose_tip), posed_bones=posed_bones),
               shots=shots, samples=samples)

@@ -14,7 +14,7 @@
 | 层 | 位置 | 作用 | 状态 |
 |---|---|---|---|
 | 只读规划层 | `re6-mod-assistant/` | 体检 PMX / 语音 → X→Y 骨骼预映射 → 生成方案与映射预设 → 候选包离线校验（CLI + MCP stdio，零依赖） | ✅ 通用，已测试 |
-| 转换执行层 | `toolkit/` + `convert.py` | 体型自适应通用转换器（RE6 48 骨+独立 17 骨手+动态图集；RE4R 30 指骨+LILTOON+UV 修正；通用源导出与部署/恢复） | ✅ 通用，已双体型验证 |
+| 转换执行层 | `toolkit/` + `convert.py` | 体型自适应 + 跨角色通用转换器（RE6 全 8 角色动态骨架/三档手指路由/原版 `--master-dir` 直转；RE4R `cha0..cha6` + 全自动 `.chain.53` 物理链 + 身高自适应碰撞笼 + 淡粉 LILTOON + 过场保护 Lua） | ✅ 通用，已多角色双体型验证 |
 | 样例 | `examples/` | 用真实模型验证整条流程的参考实现，只作样例（见 `examples/README.md`） | 已验证 |
 
 ## 通用流程
@@ -55,9 +55,10 @@ MCP stdio server：`node mcp-server.mjs`（暴露 `mod_assistant` 与兼容别�
 ### 2. 通用转换器与模块（`convert.py` + `toolkit`）
 
 ```powershell
-# 统一 CLI：任意 PMX → RE4R（里昂等）或 RE6（雪莉等），支持 fit_target / preserve_proportion 体型策略
-python convert.py --game re4r --source "<model.pmx>" --target leon   --master "<RE4R参考包.zip>" --out "<输出目录>"
-python convert.py --game re6  --source "<model.pmx>" --target sherry --master "<RE6母版.zip>"   --out "<输出目录>" --stock-arc-dir "<原版DX9目录>"
+# 统一 CLI：任意 PMX → RE4R（自动 .chain.53 物理 + LILTOON + 可选过场保护）或 RE6（母版 ZIP 或原版 --master-dir 直转）
+python convert.py --game re4r --source "<model.pmx>" --target leon   --master "<RE4R参考包.zip>" --out "<输出目录>" --physics auto --cutscene-guard
+python convert.py --game re6  --source "<model.pmx>" --target leon   --master-dir "<原版DX9目录>" --out "<输出目录>"
+python convert.py --game re6  --source "<model.pmx>" --target sherry --master "<RE6母版.zip>"    --out "<输出目录>" --stock-arc-dir "<原版DX9目录>"
 
 # 单独源数据导出（Blender + MMD Tools）：任意 PMX → source.npz / source.json
 blender -b --python-exit-code 1 -P toolkit/re6/source_export.py -- "<model.pmx>" "<out_dir>"
@@ -82,15 +83,16 @@ python -m unittest discover -s toolkit/tests -t . -v
 │                                CLI + MCP stdio server + DSH 宿主薄包装
 ├─ toolkit/                    # 通用转换执行层
 │  ├─ common/                  #   体型自适应骨架引擎（adaptive_rig）、源解析、通用 IO
-│  ├─ re6/                     #   通用 RE6 管线（source_export / MaxRects atlas / 48骨+17骨手 bind / package / readback / deploy）
-│  ├─ re4r/                    #   通用 RE4R 管线（30指骨直映 / UV 修正写出 / BC7贴图 / Base+LILTOON MDF / Fluffy 打包与回读）
-│  └─ tests/                   #   unittest（部署 13 项 + 通用引擎 19 项）
+│  ├─ re6/                     #   跨角色通用 RE6 管线（全 8 角色动态 fn_id / 三档手指路由 / --master-dir 原版直转 / MaxRects 图集 / deploy）
+│  ├─ re4r/                    #   跨角色通用 RE4R 管线（cha0..cha6 / 30指骨 / UV 修正 / 自动 .chain.53 物理链 / Cutscene Guard / LILTOON）
+│  └─ tests/                   #   unittest（部署 + 通用引擎 + RE4R 物理 + 跨角色路由共 59 项）
 ├─ docs/
 │  ├─ PIPELINE.md              # 通用流程、各阶段输入输出与原则
 │  ├─ CONVERSION_SPEC.md       # 转换工程配置（conversion profile）设计
 │  ├─ RE6_PIPELINE.md          # RE6（MT Framework / ARC）路线
 │  ├─ RE4R_PIPELINE.md         # RE4R（RE Engine / Fluffy）路线
 │  ├─ UV_BUG_ANALYSIS.md       # RE4R UV 翻转 Bug 根因与回归测试说明
+│  ├─ PHYSICS_RC3_REPORT.md    # RE4R 全自动 .chain.53 物理链与过场保护验收说明
 │  └─ RE6_MOD_GUARDRAILS.md    # RE6 MOD 制作守则（范围控制与验收门槛）
 ├─ examples/                   # 真实模型样例（仅作验证，不是工具本体）
 ├─ LICENSE

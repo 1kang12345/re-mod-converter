@@ -72,9 +72,11 @@ class TargetRig:
     face_center: Optional[np.ndarray] = None
     ref_height: float = 0.0
     name: str = "target"
+    ground_y: float = 0.0
 
 
-def target_from_roles(mapping: Dict[str, np.ndarray], head_anchor=None, face_center=None, name="target"):
+def target_from_roles(mapping: Dict[str, np.ndarray], head_anchor=None, face_center=None, name="target",
+                      ground_y=0.0):
     coords = {canonical_role(k): np.asarray(v, dtype=np.float64) for k, v in mapping.items()}
     if face_center is not None:
         fc = np.asarray(face_center, dtype=np.float64)
@@ -83,7 +85,7 @@ def target_from_roles(mapping: Dict[str, np.ndarray], head_anchor=None, face_cen
         anchor = np.asarray(head_anchor if head_anchor is not None else coords["head"], dtype=np.float64)
     return TargetRig(coords=coords, head_anchor=anchor,
                      face_center=None if face_center is None else np.asarray(face_center, dtype=np.float64),
-                     ref_height=float(coords["head"][1]), name=name)
+                     ref_height=float(coords["head"][1]), name=name, ground_y=float(ground_y))
 
 
 # --------------------------------------------------------------------------- rig
@@ -288,8 +290,10 @@ class AdaptiveRig:
 
     # ------------------------------------------------------------------ source head anchor
     def source_head_anchor(self):
-        """Face bbox centre when face materials are known, else the head joint."""
-        if self.face_materials:
+        """Match anchor semantics to the target: use face bbox centre only when the target
+        also supplies a face_center (e.g. RE4R); otherwise align the head joint directly to
+        the target head joint (e.g. RE6) so the head does not sink into the neck."""
+        if self.target.face_center is not None and self.face_materials:
             ix = np.unique(np.concatenate([self.source.faces[self.source.materials[mi]["start"]:self.source.materials[mi]["end"]]
                                            for mi in self.face_materials]))
             return 0.5 * (self.source.v[ix].min(0) + self.source.v[ix].max(0))
@@ -328,7 +332,7 @@ class AdaptiveRig:
             if k == "humerus":
                 return 0.5 * (T["l_humerus"][1] + T["r_humerus"][1])
             return T[k][1]
-        heights_full = [T.get("ground_y", 0.0)] + [ty(k) for k in keys] + [ty("head") + (top - L["head"][1]) * s]
+        heights_full = [float(self.target.ground_y)] + [ty(k) for k in keys] + [ty("head") + (top - L["head"][1]) * s]
         heights = np.array([heights_full[i] for i in keep], dtype=np.float64)
         if not np.all(np.diff(heights) > 0):
             raise RuntimeError(f"non-monotonic target anchors: {heights}")

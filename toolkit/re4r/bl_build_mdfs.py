@@ -25,18 +25,35 @@ def _fixed_recalc(self, version):
             m.GPUBufferOffset = string_start
 MDFFile.recalculateHashesAndOffsets = _fixed_recalc
 
-TEMPLATE_RELS = {
-    "body": "natives/STM/_Chainsaw/Character/ch/cha0/cha000/00/cha000_00.mdf2.32",
-    "face": "natives/STM/_Chainsaw/Character/ch/cha0/cha000/10/cha000_10.mdf2.32",
-    "hair": "natives/STM/_Chainsaw/Character/ch/cha0/cha000/20/cha000_20.mdf2.32",
-}
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from toolkit.re4r.slots import mdf_rel, normalize_slot  # noqa: E402
+
+TEMPLATE_RELS = {}
 
 
 def sha_file(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 
-def make_mdf(template_path, template_material_index, specs, out_path, forbidden_tokens):
+# Timeless Nascence's anti-dirty pale-pink LIL shadow triple (see Ryouka study REPORT §5.3).
+LIL_SHADOW_PRESETS = {
+    "pink": {
+        "LIL_ShadowColor": [1.0, 0.9104, 0.9189, 1.0],
+        "LIL_Shadow2ndColor": [0.9623, 0.9123, 0.9491, 1.0],
+        "LIL_ShadowBorderColor": [1.0, 0.7882, 0.8542, 1.0],
+    },
+    "neutral": {
+        "LIL_ShadowColor": [0.9, 0.9, 0.92, 1.0],
+        "LIL_Shadow2ndColor": [0.84, 0.85, 0.9, 1.0],
+        "LIL_ShadowBorderColor": [0.95, 0.95, 0.97, 1.0],
+    },
+}
+
+
+def make_mdf(template_path, template_material_index, specs, out_path, forbidden_tokens, shadow_preset=None):
     tmpl = readMDF(str(template_path))
     base_mat = tmpl.materialList[template_material_index]
     out = MDFFile()
@@ -47,6 +64,13 @@ def make_mdf(template_path, template_material_index, specs, out_path, forbidden_
         m = copy.deepcopy(base_mat)
         m.materialName = spec["name"]
         tx = spec["tex_rel"]
+        if shadow_preset:
+            props = m.getPropertyDict()
+            for pname, vals in shadow_preset.items():
+                if pname in props:
+                    props[pname].propValue = list(vals)
+                else:
+                    raise RuntimeError(f"LIL shadow property {pname} missing in template material")
         found_base = False
         for t in m.textureList:
             if t.textureType == "BaseDielectricMap":
@@ -86,8 +110,13 @@ def master_character_tokens(*roots):
     return sorted(tokens)
 
 
-def main(prep_dir, master_main, master_addon, out_dir, template_info_json):
+def main(prep_dir, master_main, master_addon, out_dir, template_info_json, liltoon_shadow="pink", slot=None):
     prep = Path(prep_dir); out_dir = Path(out_dir); out_dir.mkdir(parents=True, exist_ok=True)
+    slot = normalize_slot(slot or (json.loads(Path(template_info_json).read_text("utf-8")).get("slot")) or "cha0")
+    template_rels = {kind: mdf_rel(slot, kind) for kind in ("body", "face", "hair")}
+    if liltoon_shadow not in LIL_SHADOW_PRESETS:
+        raise ValueError(f"unknown liltoon shadow preset {liltoon_shadow!r}")
+    shadow_preset = LIL_SHADOW_PRESETS[liltoon_shadow]
     meta = json.loads((prep / "prepared.json").read_text("utf-8"))
     tpl_info = json.loads(Path(template_info_json).read_text("utf-8"))
     templates = meta["kinds"]
@@ -100,13 +129,15 @@ def main(prep_dir, master_main, master_addon, out_dir, template_info_json):
     idx_by_kind = {"body": 0, "face": face_idx, "hair": 0}
     # forbidden tokens = master character asset names (never leak master character names into outputs)
     forbidden = master_character_tokens(master_main, master_addon)
-    report = {"mdfs": [], "template_material_index": idx_by_kind, "forbidden_tokens": forbidden}
+    report = {"slot": slot, "mdfs": [], "template_material_index": idx_by_kind, "forbidden_tokens": forbidden,
+              "liltoon_shadow_preset": liltoon_shadow, "liltoon_shadow_values": shadow_preset}
     for mode, root in [("base", Path(master_main)), ("lil", Path(master_addon))]:
         for kind in ("body", "face", "hair"):
             specs = [dict(name=sp["name"], tex_rel=sp["tex_rel"]) for sp in templates[kind]["submeshes"]]
             outp = out_dir / f"{mode}_{kind}.mdf2.32"
-            make_mdf(root / TEMPLATE_RELS[kind], idx_by_kind[kind], specs, outp, forbidden)
-            report["mdfs"].append(dict(mode=mode, kind=kind, template=str(root / TEMPLATE_RELS[kind]),
+            make_mdf(root / template_rels[kind], idx_by_kind[kind], specs, outp, forbidden,
+                     shadow_preset=shadow_preset if mode == "lil" else None)
+            report["mdfs"].append(dict(mode=mode, kind=kind, template=str(root / template_rels[kind]),
                                        templateMaterialIndex=idx_by_kind[kind], materials=len(specs),
                                        output=str(outp), bytes=outp.stat().st_size, sha256=sha_file(outp)))
             print(f"[mdfs] {mode} {kind}: {len(specs)} materials, {outp.stat().st_size} bytes")
@@ -116,4 +147,5 @@ def main(prep_dir, master_main, master_addon, out_dir, template_info_json):
 
 if __name__ == "__main__":
     argv = sys.argv[sys.argv.index("--") + 1:]
-    main(argv[0], argv[1], argv[2], argv[3], argv[4])
+    main(argv[0], argv[1], argv[2], argv[3], argv[4],
+         argv[5] if len(argv) > 5 else "pink", argv[6] if len(argv) > 6 else None)
