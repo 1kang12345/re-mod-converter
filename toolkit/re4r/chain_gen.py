@@ -618,22 +618,23 @@ def _setting(gravity_y, damping, min_damping, spring_force, spring_max_v, veloci
 
 PRESETS = {
     # Hair gravities follow the requested preset order: short -5.8 / mid -5.4 / long -4.7.
+    # Wider angle limits (10..46 deg) + lighter damping keep anime hair lively instead of helmet-stiff.
     "hair_short": dict(
         kind="hair", mesh="hair", windCoef=0.0, collisionFilterFlags=16, collisionShape=SHAPE_SPHERE,
-        settings=_setting(-5.8, 0.37, 0.233, 0.053, 1.55, 1.55, 1.55, 0.0),
-        nodePattern=dict(nodeCount=3, angleLimitRad=[0.0698, 0.1396, 0.2269],
+        settings=_setting(-5.8, 0.24, 0.16, 0.025, 1.9, 1.9, 1.9, 0.0),
+        nodePattern=dict(nodeCount=3, angleLimitRad=[0.1745, 0.3142, 0.4887],
                          collisionRadius=[0.0, 0.003, 0.005]),
     ),
     "hair_mid": dict(
         kind="hair", mesh="hair", windCoef=0.0, collisionFilterFlags=16, collisionShape=SHAPE_SPHERE,
-        settings=_setting(-5.4, 0.295, 0.186, 0.038, 1.95, 1.95, 1.95, 0.0),
-        nodePattern=dict(nodeCount=4, angleLimitRad=[0.0873, 0.1745, 0.2793, 0.3491],
+        settings=_setting(-5.4, 0.21, 0.14, 0.018, 2.3, 2.3, 2.3, 0.0),
+        nodePattern=dict(nodeCount=4, angleLimitRad=[0.1745, 0.3491, 0.5236, 0.6632],
                          collisionRadius=[0.0, 0.004, 0.008, 0.009]),
     ),
     "hair_long": dict(
         kind="hair", mesh="hair", windCoef=0.0, collisionFilterFlags=16, collisionShape=SHAPE_SPHERE,
-        settings=_setting(-4.7, 0.30, 0.185, 0.034, 2.45, 2.45, 2.45, 0.0),
-        nodePattern=dict(nodeCount=6, angleLimitRad=[0.075, 0.1231, 0.1891, 0.2492, 0.3002, 0.3602],
+        settings=_setting(-4.7, 0.19, 0.13, 0.015, 2.8, 2.8, 2.8, 0.0),
+        nodePattern=dict(nodeCount=6, angleLimitRad=[0.1745, 0.2967, 0.4363, 0.5760, 0.6981, 0.8029],
                          collisionRadius=[0.0, 0.0031, 0.0058, 0.008, 0.0095, 0.0101]),
     ),
     "skirt": dict(

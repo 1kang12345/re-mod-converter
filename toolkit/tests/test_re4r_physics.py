@@ -387,8 +387,15 @@ class TestPhysicsExtractionIntegration(unittest.TestCase):
                         self.assertFalse(any(n.startswith(("PH_00_skirt_", "PH_00_cape_", "PH_00_orn_",
                                                            "PH_20_hair_00_", "PH_20_hair_01_"))
                                              for n in sp["weighted_names"]))
-                        if kind in ("face", "hair"):
+                        if kind == "hair":
                             self.assertEqual(sp["weighted_names"], ["Head"])
+                        elif kind == "face":
+                            self.assertTrue(
+                                set(sp["weighted_names"]).issubset(
+                                    {"Head", "Neck_0", "Neck_1", "L_Eye", "R_Eye", "L_EyeIris", "R_EyeIris"}
+                                ),
+                                sp["weighted_names"],
+                            )
                         else:
                             self.assertTrue(set(sp["weighted_names"]).issubset(tpl_names))
                         wid = arr[sp["array_key"] + "_WID"]; ww = arr[sp["array_key"] + "_WW"]

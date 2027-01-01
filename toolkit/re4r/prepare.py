@@ -459,8 +459,25 @@ def extract_physics_plan(source, rig_result, template_info, target_hip_height, p
     return plan
 
 
+def _detect_source_eye_bones(source):
+    """Identify source left/right eye bones by universal name tokens."""
+    left, right = set(), set()
+    for i, b in enumerate(source.bones):
+        nm = (b.get("name") or "").strip()
+        low = nm.lower()
+        if any(tok in nm for tok in ("左目", "左眼")) or any(
+            tok in low for tok in ("l_eye", "eye_l", "eye.l", "left_eye", "left eye", "eyel")
+        ):
+            left.add(i)
+        elif any(tok in nm for tok in ("右目", "右眼")) or any(
+            tok in low for tok in ("r_eye", "eye_r", "eye.r", "right_eye", "right eye", "eyer")
+        ):
+            right.add(i)
+    return left, right
+
+
 def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, strategies,
-                 bg_overrides=None, face_smooth_blend=0.35, model_name=None, physics="auto", slot="cha0"):
+                 bg_overrides=None, face_smooth_blend=0.80, model_name=None, physics="auto", slot="cha0"):
     prep = ensure_dir(Path(prep_dir).resolve())
     slot = normalize_slot(slot)
     tex_png = ensure_dir(prep / "tex_png")
@@ -559,23 +576,52 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
     groups = parts["groups"]
     face_mats_all = groups["face"]
     primary_face = max(face_mats_all, key=lambda mi: int(source.materials[mi]["end"] - source.materials[mi]["start"])) if face_mats_all else None
-    # anime face normal smoothing (generic: primary face-skin material only)
+    # anime face normal smoothing (generic: ellipsoidal face normals + smooth cylindrical neck normals)
     smooth_normals = normals.copy()
     face_stats = None
+    face_tpl_pos = {b["name"]: np.asarray(b["p"], dtype=np.float64) for b in templates["face"]["bones"]}
+    head_y = float(face_tpl_pos["Head"][1]) if "Head" in face_tpl_pos else float(pos[:, 1].max() - 0.2)
+    neck1_y = float(face_tpl_pos["Neck_1"][1]) if "Neck_1" in face_tpl_pos else head_y - 0.032
+    neck0_y = float(face_tpl_pos["Neck_0"][1]) if "Neck_0" in face_tpl_pos else head_y - 0.054
+    neck_top_y = 0.5 * (head_y + neck1_y)
     if primary_face is not None:
         fv = np.unique(source.faces[source.materials[primary_face]["start"]:source.materials[primary_face]["end"]])
-        fcenter = pos[fv].mean(0).copy()
+        fp = pos[fv]
+        # compute face-head centre using vertices above the neck band so the chin isn't dragged down
+        upper_mask = fp[:, 1] >= neck_top_y
+        fcenter = (fp[upper_mask].mean(0) if upper_mask.any() else fp.mean(0)).copy()
         height = float(pos[:, 1].max() - pos[:, 1].min())
-        fcenter[2] -= 0.017 * height          # point slightly behind the face centroid
-        radial = pos[fv] - fcenter
+        fcenter[2] -= 0.025 * height          # behind the nose bridge for clean anime cel shadow sweep
+        fcenter[1] -= 0.008 * height          # slight downward offset keeps cheeks/chin gently forward-lit
+        radial = fp - fcenter
+        radial[:, 1] *= 0.72                  # mild oblate ellipsoid softens downward overhead-light shadow
         radial = radial / np.maximum(np.linalg.norm(radial, axis=1, keepdims=True), 1e-12)
-        sm = (1 - face_smooth_blend) * normals[fv] + face_smooth_blend * radial
+        # neck cylinder region: smooth horizontal radial normals eliminate vertical low-poly stripes
+        neck_blend = np.clip((neck_top_y + 0.015 - fp[:, 1]) / 0.030, 0.0, 1.0)
+        if np.any(neck_blend > 0):
+            neck_pts = fp[fp[:, 1] < neck_top_y + 0.015]
+            ncx = float(neck_pts[:, 0].mean()) if len(neck_pts) else 0.0
+            ncz = float(neck_pts[:, 2].mean()) if len(neck_pts) else float(fcenter[2])
+            cyl = np.column_stack([fp[:, 0] - ncx, np.full(len(fp), 0.05), fp[:, 2] - ncz])
+            cyl = cyl / np.maximum(np.linalg.norm(cyl, axis=1, keepdims=True), 1e-12)
+            target_n = (1.0 - neck_blend[:, None]) * radial + neck_blend[:, None] * cyl
+            target_n = target_n / np.maximum(np.linalg.norm(target_n, axis=1, keepdims=True), 1e-12)
+        else:
+            target_n = radial
+        sm = (1.0 - face_smooth_blend) * normals[fv] + face_smooth_blend * target_n
         sm = sm / np.maximum(np.linalg.norm(sm, axis=1, keepdims=True), 1e-12)
         smooth_normals[fv] = sm
         ang = np.degrees(np.arccos(np.clip((normals[fv] * sm).sum(1), -1, 1)))
         face_stats = dict(material=int(primary_face), name=source.materials[primary_face]["name"],
                           blend=face_smooth_blend, center=fcenter.tolist(),
                           mean_deg=float(ang.mean()), max_deg=float(ang.max()), vertices=int(len(fv)))
+
+    # detect eye bones & available face-template eye/neck targets for lively face/neck rigging
+    src_l_eye, src_r_eye = _detect_source_eye_bones(source)
+    face_tpl_names = set(face_tpl_pos)
+    tpl_l_eye = "L_Eye" if "L_Eye" in face_tpl_names else ("L_EyeIris" if "L_EyeIris" in face_tpl_names else None)
+    tpl_r_eye = "R_Eye" if "R_Eye" in face_tpl_names else ("R_EyeIris" if "R_EyeIris" in face_tpl_names else None)
+    has_neck_bones = ("Neck_1" in face_tpl_names) and ("Neck_0" in face_tpl_names)
 
     arrays = {}
     out = {"prefix": prefix, "slot": slot, "model_name": model_name or source.meta.get("name", ""),
@@ -639,13 +685,59 @@ def prepare_re4r(prep_dir, source, rig_result, parts, template_info, prefix, str
                 ww_l = ww.astype(np.float32)
                 wnames = [name_list[c] for c in used_cols]
             else:
-                # face (and hair without physics bones): rigid to Head
+                # face (and hair without physics bones): Head + live eye tracking + smooth neck bend
                 hm = rig_result.head_mass[vids]
                 if float(hm.min()) < 0.99:
                     raise RuntimeError(f"{kind} material {m['name']} is not 100% head-weighted (min {hm.min():.4f})")
                 wid_l = np.zeros((k, 4), dtype=np.int32)
                 ww_l = np.zeros((k, 4), dtype=np.float32); ww_l[:, 0] = 1.0
                 wnames = ["Head"]
+                if kind == "face":
+                    # 1) Live eye-bone tracking (blend 0.65 Eye + 0.35 Head so flat anime irises never clip sockets)
+                    if tpl_l_eye and tpl_r_eye and (src_l_eye or src_r_eye):
+                        l_w = np.zeros(k, dtype=np.float64)
+                        r_w = np.zeros(k, dtype=np.float64)
+                        for slot_k in range(4):
+                            ids_k = source.ids[vids, slot_k]; ws_k = source.weights[vids, slot_k]
+                            for bi in src_l_eye:
+                                l_w += np.where(ids_k == bi, ws_k, 0.0)
+                            for bi in src_r_eye:
+                                r_w += np.where(ids_k == bi, ws_k, 0.0)
+                        if float(l_w.max()) > 0.2 or float(r_w.max()) > 0.2:
+                            eye_gain = 0.65
+                            l_col = len(wnames); wnames.append(tpl_l_eye)
+                            r_col = len(wnames); wnames.append(tpl_r_eye)
+                            for vi in range(k):
+                                le = float(l_w[vi]) * eye_gain
+                                re_ = float(r_w[vi]) * eye_gain
+                                tot = le + re_
+                                if tot > 1e-4:
+                                    if tot > eye_gain:
+                                        le *= eye_gain / tot; re_ *= eye_gain / tot; tot = eye_gain
+                                    ww_l[vi, 0] = float(1.0 - tot)
+                                    slot_i = 1
+                                    if le > 1e-4:
+                                        wid_l[vi, slot_i] = l_col; ww_l[vi, slot_i] = float(le); slot_i += 1
+                                    if re_ > 1e-4:
+                                        wid_l[vi, slot_i] = r_col; ww_l[vi, slot_i] = float(re_)
+                    # 2) Smooth neck bend below jawline on primary face mesh (Head -> Neck_1 -> Neck_0)
+                    if mi == primary_face and has_neck_bones:
+                        y_span = max(neck_top_y - neck0_y, 0.015)
+                        t_neck = np.clip((neck_top_y - P[:, 1].astype(np.float64)) / y_span, 0.0, 1.0)
+                        if np.any(t_neck > 1e-3):
+                            n1_col = len(wnames); wnames.append("Neck_1")
+                            n0_col = len(wnames); wnames.append("Neck_0")
+                            for vi in range(k):
+                                tv = float(t_neck[vi])
+                                if tv <= 1e-3:
+                                    continue
+                                w_n1 = 0.45 * tv
+                                w_n0 = 0.40 * tv
+                                w_hd = 1.0 - w_n1 - w_n0
+                                wid_l[vi, 0] = 0; ww_l[vi, 0] = float(w_hd)
+                                wid_l[vi, 1] = n1_col; ww_l[vi, 1] = float(w_n1)
+                                wid_l[vi, 2] = n0_col; ww_l[vi, 2] = float(w_n0)
+                                wid_l[vi, 3] = 0; ww_l[vi, 3] = 0.0
             key = f"{kind}_{out_i}"
             arrays[key + "_P"] = P; arrays[key + "_N"] = Nn; arrays[key + "_UV"] = UV
             arrays[key + "_F"] = fl.astype(np.int32)

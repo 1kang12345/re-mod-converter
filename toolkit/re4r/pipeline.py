@@ -52,7 +52,9 @@ def build_target_from_template(template_info):
                 bname = f"{S}_{tn}{j + 1}"
                 if bname in p:
                     T[f"{s}_hand_{fn}_{j}"] = p[bname]
-    return target_from_roles(T, face_center=template_info["face_center"], name="re4r:humanoid-template")
+    # Align the head directly via the target Head joint (face_center=None) so the neck sits
+    # seamlessly inside the torso/collar instead of being pulled up/forward by a master's face bbox.
+    return target_from_roles(T, face_center=None, name="re4r:humanoid-template")
 
 
 def run_pipeline(source_pmx, target_char, master_zip, out_dir, name=None, version="0.3-RC3",
