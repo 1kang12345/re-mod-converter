@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](#环境与安装)
 [![Node.js 18+](https://img.shields.io/badge/Node.js-18%2B-339933?logo=node.js&logoColor=white)](#环境与安装)
-[![Tests](https://img.shields.io/badge/Tests-70%20Python%20%2B%209%20Node-brightgreen)](#测试与验证)
+[![Tests](https://img.shields.io/badge/Tests-72%20Python%20%2B%209%20Node-brightgreen)](#测试与验证)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D6)](#环境与安装)
 
 </div>
@@ -20,6 +20,7 @@
 
 - [项目简介](#项目简介)
 - [核心优势](#核心优势)
+- [效果展示](#效果展示)
 - [功能总览](#功能总览)
 - [系统架构](#系统架构)
 - [环境与安装](#环境与安装)
@@ -80,6 +81,25 @@
 
 6. **只读优先、全链路可验证、对自动化友好**
    助手层全程只读；转换只写 `<out>`；RE4R 部署交给 Fluffy，工具不碰游戏目录；RE6 `deploy` 具备进程检测、首次备份、逐文件哈希校验、失败回滚与精确恢复。每个阶段都落盘机器可读的 JSON 报告，并支持 Blender + RE Mesh Editor 回读、UV 回归断言、贴图解码往返、物理链独立审计与 Cycles 多机位预览；同一套 CLI 加 MCP stdio，便于接入 AI Agent 工作流。
+
+---
+
+## 效果展示
+
+> 下图为通用管线产出的候选包在 Blender 回读渲染与游戏实机中的实际画面（实机截图来自作者本地测试）。角色与游戏版权归原权利人所有；更多高清图、来源说明与 B 站视频分镜建议见 [`docs/showcase/README.md`](docs/showcase/README.md)。
+
+<a href="docs/showcase/promo_fullchain.jpg"><img src="docs/showcase/promo_fullchain.jpg" alt="从原始 MMD 模型到 RE6 / RE4R 转换成品与 RE6 实机画面" width="100%"></a>
+
+<table>
+<tr>
+<td width="33%" align="center"><a href="docs/showcase/re4r_specter_ingame_ashley.jpg"><img src="docs/showcase/re4r_specter_ingame_ashley.jpg" alt="RE4R 归溟幽灵鲨实机画面" width="100%"></a><br><b>RE4R · 归溟幽灵鲨</b><br><sub>88,842 顶点 / 523 骨 / 35 条自动物理链</sub></td>
+<td width="33%" align="center"><a href="docs/showcase/re4r_claude_ingame.jpg"><img src="docs/showcase/re4r_claude_ingame.jpg" alt="RE4R Claude 大小姐实机画面" width="100%"></a><br><b>RE4R · Claude 大小姐</b><br><sub>75,474 顶点 / 849 骨 / 103,317 三角</sub></td>
+<td width="33%" align="center"><a href="docs/showcase/re4r_surtr_ingame_run.jpg"><img src="docs/showcase/re4r_surtr_ingame_run.jpg" alt="RE4R 史尔特尔 缤纷奇境实机画面" width="100%"></a><br><b>RE4R · 史尔特尔：缤纷奇境</b><br><sub>298,418 顶点 / 660 骨 / 53.3° A-pose</sub></td>
+</tr>
+</table>
+
+- **全流程对照**：[`promo_fullchain.jpg`](docs/showcase/promo_fullchain.jpg) 展示同一份 Warfarin PMX 从原始 MMD 模型 → RE6 成品渲染 → RE6 实机 → RE4R 成品渲染的完整链路；单图对照见 [`docs/showcase/README.md`](docs/showcase/README.md)。
+- **角色合集**：[`promo_re4r_cast.jpg`](docs/showcase/promo_re4r_cast.jpg) 汇总 3 个不同骨架与体型的 RE4R 实机角色；[`promo_title.jpg`](docs/showcase/promo_title.jpg)（视频封面 / 标题页）与 [`promo_pipeline.jpg`](docs/showcase/promo_pipeline.jpg)（流水线技术总览）可直接用于视频或分享图。
 
 ---
 
@@ -198,7 +218,7 @@ re-mod-converter/
 │  │  ├─ pipeline.py · source_export.py · master.py · bind.py · atlas.py
 │  │  ├─ package.py · readback.py · render_studio.py · deploy.py · re6core.py
 │  ├─ assistant.py                 # 调用 re6-mod-assistant 的薄封装
-│  └─ tests/                       # unittest：70 项（5 个测试文件）
+│  └─ tests/                       # unittest：72 项（5 个测试文件）
 ├─ docs/                           # 流程、格式与专项验收文档
 ├─ examples/warfarin/              # 真实模型样例工程（仅作验证，不是工具本体）
 ├─ LICENSE                         # MIT
@@ -261,12 +281,12 @@ cd re-mod-converter
 # 安装 Python 依赖（Blender 侧由插件自带）
 pip install numpy Pillow psutil
 
-# 自检：Node 助手 9 项 + Python toolkit 70 项
+# 自检：Node 助手 9 项 + Python toolkit 72 项
 node --test re6-mod-assistant/test/assistant.test.mjs
 python -m unittest discover -s toolkit/tests -t . -v
 ```
 
-> Python 测试中有 17 项依赖本机真实样例素材（Warfarin 导出 / 预设 / 高个代理样本），缺少素材时会自动 `skipped`，其余测试照常运行；全部 70 项在完整素材环境下可通过。
+> Python 测试中有 17 项依赖本机真实样例素材（Warfarin 导出 / 预设 / 高个代理样本），缺少素材时会自动 `skipped`，其余测试照常运行；全部 72 项在完整素材环境下可通过。
 
 ---
 
@@ -475,7 +495,7 @@ node re6-mod-assistant/mcp-server.mjs
 # Node：re6-mod-assistant（9 项）
 node --test re6-mod-assistant/test/assistant.test.mjs
 
-# Python：toolkit（70 项；缺少本地样例素材时其中 17 项自动 skipped）
+# Python：toolkit（72 项；缺少本地样例素材时其中 17 项自动 skipped）
 python -m unittest discover -s toolkit/tests -t . -v
 ```
 
@@ -483,7 +503,7 @@ python -m unittest discover -s toolkit/tests -t . -v
 |---|---:|---|
 | `toolkit/tests/test_universal.py` | 22 | 语义角色映射、top-4 权重归一化、MaxRects 装箱、高光保色相压限、动态图集、中性法线、UV 回归、AdaptiveRig（A-pose / fit_target / preserve_proportion / 头部锚点 / 30 指骨对齐 / auto head_scale）、无硬编码守卫、确定性、CLI |
 | `toolkit/tests/test_re4r_physics.py` | 15 | MMH3 与 `hash_wide` 已知值、物理预设、真实样本解析交叉校验与字节级 round-trip、160/185 身高碰撞笼缩放、最小半径、缺失手指骨的头发碰撞适配、闭合环 / 开口列 / 间距阈值、物理抽取集成 |
-| `toolkit/tests/test_ryouka_upgrades.py` | 8 | 44 保护骨闭式公式与不变量、8 点鞋底探针与 Lua 注入、两态 `RimColor` 与抗塑料锁、分层碰撞笼 / 新预设 / 开口披风 Link、>65,535 顶点分块、重合换脸层 / 零 alpha 隐藏层 / 小表情贴片自动跳过、探针异常布料点过滤 |
+| `toolkit/tests/test_ryouka_upgrades.py` | 10 | 44 保护骨闭式公式与不变量、8 点鞋底探针与 Lua 注入、两态 `RimColor` 与抗塑料锁、分层碰撞笼 / 新预设 / 开口披风 Link、长裙腿部碰撞与面板限折、>65,535 顶点分块、重合换脸层 / 零 alpha 隐藏层 / 小表情贴片自动跳过、探针异常布料点过滤、直系头骨优先于折叠发根 |
 | `toolkit/tests/test_re6_multichar.py` | 12 | 全角色槽位路径、槽位解析、三档手指路由、辅助骨分权 / 折叠、原版 18 ARC 分组、原版基线计划、单骨架组与手模板、MRL 活跃材质发现、body_fingers / wrist_fold 绑定、无 51 骨 / 材质哈希硬编码 |
 | `toolkit/tests/test_re6_deploy.py` | 13 | 包读取与顶层校验、`status`、`install` 校验与 `restore`、切换包后恢复原版、新增文件恢复删除、未知状态拒绝、运行中进程拒绝、替换失败回滚、CLI JSON |
 | `re6-mod-assistant/test/assistant.test.mjs` | 9 | PMX 体检 / 规划 / 预设 / 校验流程、PMX 骨骼附加标志解析回归、RE6 + RE4R 验证器与 `installed.ini` 冲突、母版注册表、扫描器、MCP stdio server `structuredContent`、真实样本烟测 |
@@ -492,7 +512,8 @@ python -m unittest discover -s toolkit/tests -t . -v
 
 | 实测模型 | 路线 | 结果摘要 |
 |---|---|---|
-| **华法琳（Warfarin）** | RE6 → 雪莉、RE6 → 里昂、RE4R → 里昂 | 三条路线端到端验证，`examples/warfarin/` 保留参考实现 |
+| **华法琳（Warfarin）** | RE6 → 雪莉、RE6 → 里昂、RE4R → 里昂 | 三条路线端到端验证，`examples/warfarin/` 保留参考实现；RE6 实机截图见[效果展示](#效果展示) |
+| **Claude 大小姐** | RE4R → 里昂（RC1–RC4 迭代） | 75,474 顶点 / 103,317 三角 / 849 骨；长裙物理链在 RC3–RC4 重做；实机画面见[效果展示](#效果展示) |
 | **归溟幽灵鲨** | RE4R → 里昂（RC1–RC4，已实机验证并迭代修复） | 88,842 顶点 / 523 骨 / 37.4° A-pose；44 根保护骨；35 条自动物理链；44 材质共用 7 张源图自动去重，包体 149.1 MB → 42.5 MB；实机问题驱动修复帽子物理误识别、下巴颈权重误染与肩部尖角 |
 | **史尔特尔：缤纷奇境** | RE4R → 里昂（RC1） | 298,418 顶点 / 660 骨 / 53.3° A-pose 压力测试；`bblack`（8.3 万顶点）拆 2 块、`mmd_clo`（17.6 万顶点）拆 3 块；38 条自动物理链；44 根保护骨回读误差 `2.22e-16` |
 
@@ -511,6 +532,7 @@ python -m unittest discover -s toolkit/tests -t . -v
 | [`docs/RE6_MOD_GUARDRAILS.md`](docs/RE6_MOD_GUARDRAILS.md) | RE6 MOD 制作守则（范围控制与验收门槛） |
 | [`docs/UV_BUG_ANALYSIS.md`](docs/UV_BUG_ANALYSIS.md) | RE4R UV 翻转 Bug 根因与修复记录 |
 | [`docs/PHYSICS_RC3_REPORT.md`](docs/PHYSICS_RC3_REPORT.md) | RE4R `.chain.53` 自动物理链与验收记录 |
+| [`docs/showcase/README.md`](docs/showcase/README.md) | 效果展示：MMD 原模型 → 转换渲染 → 实机对照、展示板与 B 站视频分镜建议 |
 | [`toolkit/README.md`](toolkit/README.md) | 转换执行层模块明细 |
 | [`re6-mod-assistant/README.md`](re6-mod-assistant/README.md) | 只读助手的功能、目录、快速上手与配置 |
 | [`examples/README.md`](examples/README.md)、[`examples/warfarin/README.md`](examples/warfarin/README.md) | 样例工程与运行顺序 |
