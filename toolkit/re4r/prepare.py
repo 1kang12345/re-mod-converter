@@ -431,7 +431,8 @@ def extract_physics_plan(source, rig_result, template_info, target_hip_height, p
         if kind == "hair":
             preset = chain.preset_for_hair_length(len(path))
         elif kind == "skirt":
-            preset = "skirt"
+            drop_y = float(pts[0][1] - end_pos[1])
+            preset = chain.preset_for_skirt_drop(drop_y)
         elif kind == "cape":
             preset = "cape"
         else:
@@ -473,21 +474,30 @@ def extract_physics_plan(source, rig_result, template_info, target_hip_height, p
     target_hip = float(target_hip_height)
     collision_scale = chain.collider_scale_for_height(target_hip)
     hair_tpl_names = {b["name"] for b in template_info["templates"]["hair"]["bones"]}
-    body_colliders = chain.build_body_colliders(target_hip)
-    hair_colliders = chain.build_hair_colliders(target_hip, available_bones=hair_tpl_names)
     body_chains = [c for c in chains_meta if c["mesh"] == "body"]
     hair_chains = [c for c in chains_meta if c["mesh"] == "hair"]
+    has_long_skirt = any(c["preset"] == "skirt_long" for c in body_chains)
+    body_collider_tier = "long_skirt" if has_long_skirt else "layered"
+    body_colliders = chain.build_body_colliders(target_hip, tier=body_collider_tier)
+    hair_colliders = chain.build_hair_colliders(target_hip, available_bones=hair_tpl_names)
 
-    # link planning for garment families (skirt / cape)
+    # Long skirt panels move independently against the leg colliders.
     model_h = float(rig_result.pos[:, 1].max() - rig_result.pos[:, 1].min()) if len(rig_result.pos) else 1.75
     height_factor = max(0.6, model_h / chain.REFERENCE_CHARACTER_HEIGHT)
     gap_threshold = 0.45 * height_factor
     all_links = []
-    for family in ("skirt", "cape"):
-        fam = [c for c in body_chains if c["kind"] == family]
-        fam_input = [dict(end_name=c["end_name"], node_count=c["nodeCount"], root_pos=c["root_pos"])
+    link_groups = [("cape", [c for c in body_chains if c["kind"] == "cape"])]
+    # Only link short skirt panels when there is no long skirt. Otherwise short
+    # skirt-named chains are waist sashes/bows/tassels that should flutter independently.
+    if not has_long_skirt:
+        link_groups.append(("skirt", [c for c in body_chains if c["kind"] == "skirt"]))
+    for link_kind, fam in link_groups:
+        if len(fam) < 2:
+            continue
+        fam_input = [dict(end_name=c["end_name"], node_count=c["nodeCount"],
+                          root_pos=c["root_pos"], end_pos=c["end_pos"])
                      for c in fam]
-        links = chain.plan_links(fam_input, kind=family, root_gap_threshold=gap_threshold)
+        links = chain.plan_links(fam_input, kind=link_kind, root_gap_threshold=gap_threshold)
         all_links.extend(links)
     if len(all_links) > 200:
         all_links = all_links[:200]

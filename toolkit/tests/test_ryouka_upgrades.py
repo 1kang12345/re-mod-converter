@@ -293,6 +293,44 @@ class TestChainUpgrades(unittest.TestCase):
         self.assertEqual(len(cape_links), 7)
         self.assertEqual(len(skirt_links), 8)
 
+    def test_long_skirt_export_uses_leg_colliders_without_tethering_panels(self):
+        def panel(name, x, drop, preset):
+            return dict(end_name=name, preset=preset, node_count=5,
+                        bones=[[x, 1 - drop * i / 4, 0.15] for i in range(4)],
+                        root_pos=[x, 1, 0.15], end_pos=[x, 1 - drop, 0.15])
+
+        self.assertEqual(chain_gen.preset_for_skirt_drop(0.20), "skirt")
+        self.assertEqual(chain_gen.preset_for_skirt_drop(0.45), "skirt_long")
+        panels = [panel("SkirtL_End", -0.12, 0.8, "skirt_long"),
+                  panel("SkirtR_End", 0.12, 0.8, "skirt_long")]
+        cape = [panel("CapeL_End", -0.12, 0.32, "cape"),
+                panel("CapeR_End", 0.12, 0.32, "cape")]
+        links = chain_gen.plan_links(panels, kind="skirt") + chain_gen.plan_links(cape, kind="cape")
+        self.assertEqual(len(links), 2)
+        colliders = chain_gen.build_body_colliders(1.0, tier="long_skirt")
+        doc = chain_gen.build_chain_document(panels + cape, colliders, links=links)
+        parsed = chain_gen.parse_chain_bytes(chain_gen.write_chain_bytes(doc))
+
+        expected = [("L_Thigh", "L_Shin"), ("R_Thigh", "R_Shin"),
+                    ("L_Shin", "L_Foot"), ("R_Shin", "R_Foot"),
+                    ("L_Foot", "L_Toe"), ("R_Foot", "R_Toe"),
+                    ("L_Thigh", "R_Thigh")]
+        pairs = {(c["jointNameHash"], c["pairJointNameHash"]) for c in parsed["collisions"]}
+        for a, b in expected:
+            self.assertIn((chain_gen.hash_wide(a), chain_gen.hash_wide(b)), pairs)
+
+        self.assertEqual(len(parsed["groups"]), 4)
+        for group in parsed["groups"][:2]:
+            self.assertTrue(group["attrFlags"] & 0x20)
+            for node in group["nodes"]:
+                self.assertEqual(node["collisionShape"], chain_gen.SHAPE_SPHERE)
+                self.assertLessEqual(math.degrees(node["angleLimitRad"]), 30.001)
+                mask = group["collisionFilterFlags"] & node["collisionFilterFlags"]
+                self.assertTrue(all(mask & c["collisionFilterFlags"] for c in parsed["collisions"]))
+        self.assertEqual(len(parsed["links"]), 1)
+        self.assertEqual(parsed["links"][0]["hashA"], links[1]["hashA"])
+        self.assertEqual(parsed["links"][0]["hashB"], links[1]["hashB"])
+
 
 class TestUniversalHardening(unittest.TestCase):
     def test_split_triangles_over_65535_verts(self):

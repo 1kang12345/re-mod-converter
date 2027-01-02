@@ -33,6 +33,8 @@ MIN_COLLIDER_RADIUS = 0.035
 SHAPE_SPHERE = 1
 SHAPE_CAPSULE = 2
 ANGLE_LIMIT_CONE = 1
+# The long-skirt cage uses the existing inner-body collision layer.
+INNER_BODY_COLLISION_LAYER = 4
 
 
 # --------------------------------------------------------------------------- MurmurHash3 x86-32
@@ -544,6 +546,23 @@ HAIR_COLLIDER_TEMPLATE = [
 ]
 
 
+# Full-leg and hip coverage for long skirts. Keep the thigh radius below the
+# shin/waist clearance limit so the first movable skirt nodes can settle at rest.
+LONG_SKIRT_COLLIDER_TEMPLATE = [
+    dict(joint="L_Thigh", pairJoint="L_Shin", shape=2, radius=0.100, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
+    dict(joint="R_Thigh", pairJoint="R_Shin", shape=2, radius=0.100, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
+    dict(joint="L_Shin", pairJoint="L_Foot", shape=2, radius=0.100, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
+    dict(joint="R_Shin", pairJoint="R_Foot", shape=2, radius=0.100, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
+    dict(joint="L_Foot", pairJoint="L_Toe", shape=2, radius=0.085, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
+    dict(joint="R_Foot", pairJoint="R_Toe", shape=2, radius=0.085, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
+    dict(joint="Spine_0", pairJoint="L_Thigh", shape=2, radius=0.105, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
+    dict(joint="Spine_0", pairJoint="R_Thigh", shape=2, radius=0.105, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
+    dict(joint="L_Thigh", pairJoint="R_Thigh", shape=2, radius=0.105, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
+    dict(joint="Hip", pairJoint="Hip", shape=2, radius=0.095, filter=-1, pos=[-0.10, -0.05, -0.04], pairPos=[0.10, -0.05, -0.04]),
+    dict(joint="Hip", pairJoint="Spine_1", shape=2, radius=0.098, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
+    dict(joint="Spine_1", pairJoint="Spine_2", shape=2, radius=0.105, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
+]
+
 # 6-capsule minimal leg/hip collider core shared across Chaos / Repi (filter=-1).
 MINIMAL_BODY_COLLIDER_TEMPLATE = [
     dict(joint="L_Shin", pairJoint="L_Foot", shape=2, radius=0.05, filter=-1, pos=[0.0, 0.0, 0.0], pairPos=[0.0, 0.0, 0.0]),
@@ -585,12 +604,16 @@ def build_body_colliders(target_hip_height: float, tier: str = "layered"):
     """Build height-scaled body collision capsules.
 
     ``tier="layered"`` (default) uses Tinsley's 18-capsule layered cage (filter 4 inner +
-    filter 8 outer skirt/drape). ``tier="minimal"`` uses the 6-capsule leg/hip core shared
-    across Chaos/Repi when no layered linked garments are present.
+    filter 8 outer skirt/drape). ``tier="long_skirt"`` uses a full-leg and hip cage
+    on the inner-body layer. ``tier="minimal"`` uses
+    the 6-capsule leg/hip core shared across Chaos/Repi when no layered linked garments
+    are present.
     """
     scale = collider_scale_for_height(target_hip_height)
     if tier == "layered":
         tpl = BODY_COLLIDER_TEMPLATE
+    elif tier == "long_skirt":
+        tpl = [dict(c, filter=INNER_BODY_COLLISION_LAYER) for c in LONG_SKIRT_COLLIDER_TEMPLATE]
     elif tier == "minimal":
         tpl = MINIMAL_BODY_COLLIDER_TEMPLATE
     else:
@@ -620,7 +643,8 @@ def build_hair_colliders(target_hip_height: float, available_bones=None):
 
 # --------------------------------------------------------------------------- physics presets
 def _setting(gravity_y, damping, min_damping, spring_force, spring_max_v, velocity_limit,
-             collide_max_v=None, env_wind=0.0, second_damping=0.05, second_min_damping=0.05):
+             collide_max_v=None, env_wind=0.0, second_damping=0.05, second_min_damping=0.05,
+             stretch_interaction=0.0, angle_limit_interaction=0.0):
     return dict(
         gravity=[0.0, float(gravity_y), 0.0], damping=float(damping),
         secondDamping=float(second_damping), secondDampingSpeed=0.0,
@@ -631,7 +655,9 @@ def _setting(gravity_y, damping, min_damping, spring_force, spring_max_v, veloci
         springCalcType=0, windDelayType=0, motionForce=0.0, padding2=0.0,
         reduceSelfDistanceRate=0.0, secondReduceDistanceRate=0.0, secondReduceDistanceSpeed=0.0,
         friction=0.0, shockAbsorptionRate=0.0, coefOfElasticity=0.0, coefOfExternalForces=0.0,
-        stretchInteractionRatio=0.0, angleLimitInteractionRatio=0.0, shootingElasticLimitRate=0.0,
+        stretchInteractionRatio=float(stretch_interaction),
+        angleLimitInteractionRatio=float(angle_limit_interaction),
+        shootingElasticLimitRate=0.0,
         groupDefaultAttr=0, windEffectCoef=0.0, velocityLimit=float(velocity_limit),
         hardness=0.0, windDelaySpeed=0.0, envWindEffectCoef=float(env_wind),
         chainType=0, settingsAttrFlags=1, muzzleDirection=1, windID=0,
@@ -665,6 +691,16 @@ PRESETS = {
         settings=_setting(-9.5, 0.24, 0.168, 0.009, 2.85, 2.85, 2.85, 0.01),
         nodePattern=dict(nodeCount=3, angleLimitRad=[0.4189, 0.6807, 0.8378],
                          collisionRadius=[0.0, 0.012, 0.014]),
+    ),
+    # Small cones around each rest direction limit folding on long chains.
+    # Spheres match the standalone long-skirt groups in the reference mods.
+    "skirt_long": dict(
+        kind="skirt", mesh="body", windCoef=0.30, collisionShape=SHAPE_SPHERE,
+        collisionFilterFlags=INNER_BODY_COLLISION_LAYER, groupCollisionFilterFlags=-1,
+        settings=_setting(-10.5, 0.22, 0.16, 0.008, 0.0, 0.0, 0.0, 0.01,
+                          stretch_interaction=0.5, angle_limit_interaction=0.5),
+        nodePattern=dict(nodeCount=4, angleLimitRad=[math.radians(a) for a in (24, 22, 27, 30)],
+                         collisionRadius=[0.0, 0.022, 0.028, 0.032]),
     ),
     "cape": dict(
         kind="cape", mesh="body", windCoef=1.0, collisionFilterFlags=4, collisionShape=SHAPE_SPHERE,
@@ -787,6 +823,10 @@ def preset_for_hair_length(real_bone_count: int) -> str:
     return "hair_long"
 
 
+def preset_for_skirt_drop(drop_m: float) -> str:
+    return "skirt_long" if drop_m >= 0.45 else "skirt"
+
+
 def kind_for_preset(preset: str) -> str:
     return PRESETS[preset]["kind"]
 
@@ -864,8 +904,23 @@ def plan_links(chains, kind="skirt", root_gap_threshold=0.45, coverage_deg=300.0
     for i in range(n - (0 if closed else 1)):
         a = ordered[i]; b = ordered[(i + 1) % n]
         dist = math.hypot(a[2] - b[2], a[3] - b[3])
-        if dist <= root_gap_threshold:
-            pairs.append((a[4], b[4], dist))
+        if dist > root_gap_threshold:
+            continue
+        ca, cb = a[4], b[4]
+        # For skirts, never cross-link chains with incompatible vertical drop / hem height (e.g.
+        # an 82 cm floor-length skirt column stitched to a 7 cm waist tassel), which acts like a
+        # vertical bungee cord yanking the skirt knee upward/backward. Capes/cloaks naturally
+        # taper in hem length across adjacent panels so they are not filtered here.
+        if kind == "skirt":
+            ep_a = ca.get("end_pos"); ep_b = cb.get("end_pos")
+            rp_a = ca.get("root_pos") or ca.get("root_point") or ca.get("root")
+            rp_b = cb.get("root_pos") or cb.get("root_point") or cb.get("root")
+            if ep_a is not None and ep_b is not None and rp_a is not None and rp_b is not None:
+                drop_a = max(1e-4, abs(float(rp_a[1]) - float(ep_a[1])))
+                drop_b = max(1e-4, abs(float(rp_b[1]) - float(ep_b[1])))
+                if abs(float(ep_a[1]) - float(ep_b[1])) > 0.22 and (min(drop_a, drop_b) / max(drop_a, drop_b)) < 0.65:
+                    continue
+        pairs.append((ca, cb, dist))
 
     ld = LINK_DEFAULTS[kind]
     links = []
@@ -884,7 +939,7 @@ def plan_links(chains, kind="skirt", root_gap_threshold=0.45, coverage_deg=300.0
             distanceExpandLimitCoef=ld["distanceExpandLimitCoef"],
             linkMode=0, connectFlags=1, linkAttrFlags=1, nodeCount=count,
             skipGroupA=0, skipGroupB=0, linkOrder=0,
-            nodes=[dict(collisionRadius=r, collisionFilterFlags=4) for r in radii],
+            nodes=[dict(collisionRadius=r, collisionFilterFlags=INNER_BODY_COLLISION_LAYER) for r in radii],
             groupAName=end_a, groupBName=end_b, root_distance=float(dist),
         ))
     return links
@@ -904,6 +959,7 @@ def build_chain_document(chains, colliders, links=None):
     preset_to_setting = {}
     groups = []
     chain_meta = []
+    long_skirt_hashes = set()
     for ci, c in enumerate(chains):
         preset_name = c["preset"]
         preset = PRESETS[preset_name]
@@ -928,12 +984,15 @@ def build_chain_document(chains, colliders, links=None):
             index=ci, termOffset=0, nodeOffset=0, settingID=sid, nodeCount=n,
             rotationOrder=0, autoBlendCheckNodeNo=0, windID=0,
             terminateNodeName=c["end_name"], terminateNodeNameHash=hash_wide(c["end_name"]),
-            attrFlags=33971, collisionFilterFlags=0, extraNodeLocalPos=[0.0, 0.0, 0.0],
+            attrFlags=33971, collisionFilterFlags=preset.get("groupCollisionFilterFlags", 0),
+            extraNodeLocalPos=[0.0, 0.0, 0.0],
             tag0=0, tag1=0, tag2=0, tag3=0, dampingNoise0=0.0, dampingNoise1=0.0,
             endRotConstMax=12.5, subGroupCount=0, colliderQualityLevel=0,
             clspFlags0=-1, clspFlags1=-1, subGroupDataOffset=0, nodes=nodes, subGroups=[],
         )
         groups.append(g)
+        if preset_name == "skirt_long":
+            long_skirt_hashes.add(g["terminateNodeNameHash"])
         chain_meta.append(dict(index=ci, end_name=c["end_name"], preset=preset_name,
                                kind=preset["kind"], nodeCount=n, settingID=sid,
                                points=pts))
@@ -942,12 +1001,13 @@ def build_chain_document(chains, colliders, links=None):
         settings=settings, collisions=[dict(x) for x in colliders], groups=groups,
         links=[],
     )
-    link_list = list(links or [])
-    # if links omitted but chains carry explicit link specs or are linkable garment families,
-    # callers normally pass plan_links output; we only serialize given links.
-    for li, l in enumerate(link_list):
+    for l in links or ():
+        # A link tethers all corresponding nodes. Long panels need to move
+        # independently against the leg cage even when reusing an older plan.
+        if l["hashA"] in long_skirt_hashes or l["hashB"] in long_skirt_hashes:
+            continue
         rec = {k: v for k, v in l.items() if k not in ("groupAName", "groupBName", "root_distance")}
-        rec["index"] = li
+        rec["index"] = len(doc["links"])
         rec["nodeOffset"] = 0
         rec["nodes"] = [dict(x) for x in l.get("nodes", [])]
         doc["links"].append(rec)
