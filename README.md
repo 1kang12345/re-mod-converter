@@ -92,14 +92,13 @@
 
 <table>
 <tr>
-<td width="33%" align="center"><a href="docs/showcase/re4r_specter_ingame_ashley.jpg"><img src="docs/showcase/re4r_specter_ingame_ashley.jpg" alt="RE4R 归溟幽灵鲨实机画面" width="100%"></a><br><b>RE4R · 归溟幽灵鲨</b><br><sub>88,842 顶点 / 523 骨 / 35 条自动物理链</sub></td>
-<td width="33%" align="center"><a href="docs/showcase/re4r_claude_ingame.jpg"><img src="docs/showcase/re4r_claude_ingame.jpg" alt="RE4R Claude 大小姐实机画面" width="100%"></a><br><b>RE4R · Claude 大小姐</b><br><sub>75,474 顶点 / 849 骨 / 103,317 三角</sub></td>
-<td width="33%" align="center"><a href="docs/showcase/re4r_surtr_ingame_run.jpg"><img src="docs/showcase/re4r_surtr_ingame_run.jpg" alt="RE4R 史尔特尔 缤纷奇境实机画面" width="100%"></a><br><b>RE4R · 史尔特尔：缤纷奇境</b><br><sub>298,418 顶点 / 660 骨 / 53.3° A-pose</sub></td>
+<td width="50%" align="center"><a href="docs/showcase/re4r_specter_ingame_ashley.jpg"><img src="docs/showcase/re4r_specter_ingame_ashley.jpg" alt="RE4R 归溟幽灵鲨实机画面" width="100%"></a><br><b>RE4R · 归溟幽灵鲨</b><br><sub>88,842 顶点 / 523 骨 / 35 条自动物理链</sub></td>
+<td width="50%" align="center"><a href="docs/showcase/re4r_claude_ingame.jpg"><img src="docs/showcase/re4r_claude_ingame.jpg" alt="RE4R Claude 大小姐实机画面" width="100%"></a><br><b>RE4R · Claude 大小姐</b><br><sub>75,474 顶点 / 849 骨 / 103,317 三角</sub></td>
 </tr>
 </table>
 
 - **全流程对照**：[`promo_fullchain.jpg`](docs/showcase/promo_fullchain.jpg) 展示同一份 Warfarin PMX 从原始 MMD 模型 → RE6 成品渲染 → RE6 实机 → RE4R 成品渲染的完整链路；单图对照见 [`docs/showcase/README.md`](docs/showcase/README.md)。
-- **角色合集**：[`promo_re4r_cast.jpg`](docs/showcase/promo_re4r_cast.jpg) 汇总 3 个不同骨架与体型的 RE4R 实机角色；[`promo_title.jpg`](docs/showcase/promo_title.jpg)（视频封面 / 标题页）与 [`promo_pipeline.jpg`](docs/showcase/promo_pipeline.jpg)（流水线技术总览）可直接用于视频或分享图。
+- **角色合集**：[`promo_re4r_cast.jpg`](docs/showcase/promo_re4r_cast.jpg) 汇总 2 个已实机验证的 RE4R 角色（归溟幽灵鲨 / Claude 大小姐）的 Blender 回读与实机对照；[`promo_title.jpg`](docs/showcase/promo_title.jpg)（视频封面 / 标题页）与 [`promo_pipeline.jpg`](docs/showcase/promo_pipeline.jpg)（流水线技术总览）可直接用于视频或分享图。
 
 ---
 

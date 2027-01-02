@@ -12,7 +12,7 @@
 |---|---|---|
 | [`promo_title.jpg`](promo_title.jpg) | B 站封面 / 片头标题页 | 以 Claude 大小姐 RE4R 实机画面为背景，主标题「把 MMD 模型送进生化危机」 |
 | [`promo_fullchain.jpg`](promo_fullchain.jpg) | 全流程证明 | 同一份 Warfarin PMX：原始 MMD 模型 → RE6 成品渲染 → RE6 实机 → RE4R 成品渲染，下方附 5 步流水线条 |
-| [`promo_re4r_cast.jpg`](promo_re4r_cast.jpg) | RE4R 角色合集 | 归溟幽灵鲨 / Claude 大小姐 / 史尔特尔：Blender 回读渲染 vs 实机画面对照 |
+| [`promo_re4r_cast.jpg`](promo_re4r_cast.jpg) | RE4R 角色合集 | 归溟幽灵鲨 / Claude 大小姐：Blender 回读渲染 vs 实机画面对照 |
 | [`promo_pipeline.jpg`](promo_pipeline.jpg) | 技术总览 / 讲解页 | 5 阶段流水线、最终实机成品与关键数字（72 + 9 测试、2 个后端、44 保护骨、4096² 图集） |
 
 ![全流程展示板](promo_fullchain.jpg)
@@ -57,11 +57,11 @@
 ### 史尔特尔：缤纷奇境（RE4R → 里昂）
 
 - 数据：298,418 顶点 / 660 骨 / 53.3° 大角度 A-pose 压力测试；超大材质自动分块（`bblack` 8.3 万顶点拆 2 块、`mmd_clo` 17.6 万顶点拆 3 块）；38 条自动物理链；44 根保护骨回读误差 `2.22e-16`。
-- 实机画面：奔跑中的长发与裙摆动态。
+- 收录：Blender 回读渲染。
 
-| Blender 回读渲染 | 实机画面 |
-|---|---|
-| ![史尔特尔渲染](re4r_surtr_render.jpg) | ![史尔特尔实机](re4r_surtr_ingame_run.jpg) |
+| Blender 回读渲染 |
+|---|
+| ![史尔特尔渲染](re4r_surtr_render.jpg) |
 
 ---
 
@@ -76,7 +76,7 @@
 | `re6_leon_warfarin_render.jpg` | 样例工程 `projects/Warfarin_RE6_Leon/reports/zip_Asia_angle.png` |
 | `re4r_warfarin_render.jpg` | `cases/warfarin_re4r_rc7/compare/three_quarter.png` |
 | `re4r_specter_*.jpg` | `cases/specter_unchained_re4r_rc1/compare/` 回读渲染与本地实机截图 |
-| `re4r_surtr_*.jpg` | `cases/surtr_summer_re4r_rc1/compare/` 回读渲染与本地实机截图 |
+| `re4r_surtr_render.jpg` | `cases/surtr_summer_re4r_rc1/compare/` 回读渲染 |
 | `re4r_claude_*.jpg` | `projects/Claude_RE4R_Leon/build_rc2/compare/` 回读渲染；`re4r_claude_ingame.jpg` 为作者提供的实机画面 |
 | `promo_*.jpg` | 由上述图片通过 Pillow 排版生成的 1920×1080 展示板 |
 
@@ -90,7 +90,7 @@
 | 5–15 s | `source_mmd_warfarin.jpg` + `re4r_claude_render.jpg` | 问题：MMD 模型骨架 / 身高 / 贴图 / 材质各不相同，手工改一个角色要反复试错 |
 | 15–35 s | `promo_pipeline.jpg` | 五步流程：只读体检 → 自适应绑定 → 后端写出 → 回读审计 → 交付；突出「模型无关」与「可复现」 |
 | 35–50 s | `promo_fullchain.jpg`、`re6_warfarin_cutscene.jpg` | 同一份 PMX，两套引擎：RE6 与 RE4R 都能跑；展示实机瞄准 / 过场画面 |
-| 50–68 s | `promo_re4r_cast.jpg`、`re4r_claude_ingame.jpg` | 三个高难度角色实机合集：幽灵鲨、Claude 大小姐、史尔特尔 |
+| 50–68 s | `promo_re4r_cast.jpg`、`re4r_claude_ingame.jpg` | 已实机验证角色对照：幽灵鲨、Claude 大小姐 |
 | 68–75 s | 仓库 README / `python convert.py` 命令 | 开源地址与一行命令，提示更多细节见 README 与 `docs/showcase/` |
 
 > 需要 4K / 更高分辨率截图时，可使用原始渲染 PNG 与实机截图重新导出；本目录中的 JPG 已压缩到适合 GitHub 页面与视频预览的体积。
