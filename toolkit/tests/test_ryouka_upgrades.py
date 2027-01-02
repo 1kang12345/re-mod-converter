@@ -386,6 +386,24 @@ class TestUniversalHardening(unittest.TestCase):
         self.assertIn(1, skipped)      # tiny Emo mark decal skipped
         self.assertNotIn(2, skipped)   # base faceA kept
 
+    def test_direct_head_landmark_beats_heavier_folded_hair_root(self):
+        from toolkit.common.adaptive_rig import AdaptiveRig
+        # Minimal stub calling _candidates directly on synthetic bones where folded hair_root has higher mass than direct 頭
+        stub = SimpleNamespace(
+            source=SimpleNamespace(
+                bones=[
+                    {"index": 0, "name": "頭", "mass": 4300.0},
+                    {"index": 1, "name": "hair_root", "mass": 5800.0},
+                    {"index": 2, "name": "左目", "mass": 200.0},
+                ],
+                role_method=["direct", "fold", "direct"],
+            ),
+            raw_roles=["head", "head", "head"],
+        )
+        cands = AdaptiveRig._candidates(stub, "head")
+        self.assertEqual(len(cands), 1)
+        self.assertEqual(cands[0][0], 0)  # Must pick real direct '頭', never hair_root or eye!
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -154,9 +154,15 @@ class AdaptiveRig:
                 low = nm.lower()
                 if any(t in low for t in ["捩", "ねじり", "twist", "肩p", "肩c", "shoulderp", "shoulderc"]):
                     continue
+            if canon_name == "head":
+                low = nm.lower()
+                if any(t in nm or t in low for t in ("目", "眼", "eye", "hair", "髪", "发")):
+                    continue
             direct = self.source.role_method[i] == "direct"
             out.append((i, float(b.get("mass", 0.0)), direct))
-        return out
+        # Prefer direct humanoid bones over folded secondary/physics child bones (e.g. hair_root > 頭 mass)
+        direct_only = [t for t in out if t[2]]
+        return direct_only if direct_only else out
 
     def _ancestor_path(self, i):
         path = []
@@ -201,7 +207,7 @@ class AdaptiveRig:
         bones = src.bones
         idx = {}
         # spine: start at the highest-mass direct 'head' bone and walk to root.
-        head_c = sorted(self._candidates("head"), key=lambda t: (-t[1], -t[2]))
+        head_c = sorted(self._candidates("head"), key=lambda t: (-int(t[2]), -t[1]))
         if not head_c:
             raise RuntimeError("no source bone maps to role 'head'")
         head_i = head_c[0][0]

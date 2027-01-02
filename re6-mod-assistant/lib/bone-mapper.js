@@ -463,6 +463,7 @@ const HAIR_KEYWORDS = [
   '髪', '发', '髮', '前髪', '後ろ髪', '後髪', '横髪', 'もみあげ', 'ツインテール', 'ツインテ',
   'ポニーテール', 'ポニテ', 'ponytail', 'ahoge', 'アホ毛', 'おさげ', 'braid', 'braids', 'hair', 'hairband', 'bang',
   'bangs', 'fringe', 'sidetail', 'twintail', 'twintails', '辫', '辫子', '刘海', '劉海', '鬓角', '鬢角',
+  'cefa', 'houfa', 'qianfa', 'suifa', 'liuhai',
 ]
 
 const CLOTH_KEYWORDS = [
@@ -471,6 +472,7 @@ const CLOTH_KEYWORDS = [
   'bowtie', '帯', 'belt', 'scarf', 'マフラー', 'shirt', 'pants', 'パンツ', 'shorts', 'hood', 'hoodie',
   'frill', 'flounce', 'apron', 'sash', '裙', '裙子', '裙摆', '披风', '披風', '外套', '大衣',
   '上衣', '下装', '裤', '褲', '袜', '襪', '围巾', '圍巾', '领带', '領帶', '领结', '領結', '蝴蝶结', '蝴蝶結',
+  'qun', 'qunzi', 'qunbai', 'qunhua', 'qunshi', 'pifeng', 'yaoshi', 'xiongshi',
 ]
 
 const BREAST_KEYWORDS = [
@@ -489,7 +491,7 @@ const ACCESSORY_KEYWORDS = [
   'shield', '杖', 'staff', '鞭', '鎌', '弓', 'arrow', '饰', '飾', '装飾', '装饰', '首饰',
   '首飾', '项链', '項鏈', '耳环', '耳環', '耳飾り', 'イヤリング', 'ピアス', '眼鏡', '眼镜', 'glasses', 'hat', '帽',
   'bag', '包', 'acc', 'アクセ', '小物', 'ヘッドホン', 'headphone', 'headphones', '耳机',
-  'earring', 'earrings', 'necklace', 'bracelet', 'pierce', 'piercing', 'ring_acc',
+  'earring', 'earrings', 'erzhui', 'cefashi', 'necklace', 'bracelet', 'pierce', 'piercing', 'ring_acc',
   'ornament', 'ornaments', 'potion', 'bottle', 'flask', 'kit', 'first aid', 'pouch', 'holster',
   'badge', 'brooch', 'charm', 'pendant', 'crown', 'tiara', 'halo', 'ハロー', '光環', '光环', '光輪',
   '鎖', '链', '鏈', 'mask', '面具', '薬', '药瓶',

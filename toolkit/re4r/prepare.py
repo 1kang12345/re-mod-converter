@@ -214,6 +214,10 @@ def extract_physics_plan(source, rig_result, template_info, target_hip_height, p
     def _is_rigid_accessory_bone(i):
         nm = (source.bones[i]["name"] or "").strip()
         low = nm.lower()
+        # Exclude container/group root bones (e.g. hair_root, houfa__root, yaoshi_root) so child chains
+        # hang cleanly off Head/Spine/Hip instead of dangling the whole rigid hair cap or waist mount.
+        if low.endswith("_root") or low.endswith("root") and low not in ("root",):
+            return True
         # Only catch rigid mounts (not soft ribbon/strap/tassel children like '左帽带1_1' / '帽带2')
         if any(soft in nm or soft in low for soft in ("带", "帶", "绳", "繩", "结", "結", "ribbon", "strap", "tassel", "string", "chain", "飘")):
             return False
@@ -313,7 +317,7 @@ def extract_physics_plan(source, rig_result, template_info, target_hip_height, p
             mesh = "body" if (b_mass > h_mass and b_mass > 1e-6) else "hair"
             kind = "hair"
         elif tmpl in HIP_TORSO_TEMPLATES:
-            if any(tok in blob for tok in ("skirt", "dress", "裙", "スカート", "gown", "petticoat")):
+            if any(tok in blob for tok in ("skirt", "dress", "裙", "スカート", "gown", "petticoat", "qun")):
                 kind, mesh = "skirt", "body"
             else:
                 kind, mesh = "cape", "body"
@@ -331,11 +335,18 @@ def extract_physics_plan(source, rig_result, template_info, target_hip_height, p
     # Stage 2: Only if still over budget after decimation, prune lowest-mass chains.
     MAX_PHYS_BONES_BY_MESH = {"body": 185, "hair": 220}
     MAX_CHAINS_BY_MESH = {"body": 120, "hair": 120}
+    MAX_NODES_PER_CHAIN = 8  # Cap ultra-deep 40-50 node MMD hair/skirt strips to stable RE4R chain lengths
     for rc in raw_chains:
         rc["mass"] = float(sum(bone_mass[b] for b in rc["path"]))
     kept_raw_chains = []
     pruned_chain_count = 0
     decimated_chains = 0
+    for rc in raw_chains:
+        p = rc["path"]
+        if len(p) > MAX_NODES_PER_CHAIN:
+            idxs = sorted({int(round(k * (len(p) - 1) / (MAX_NODES_PER_CHAIN - 1))) for k in range(MAX_NODES_PER_CHAIN)})
+            rc["path"] = [p[j] for j in idxs]
+            decimated_chains += 1
     for mesh_tag in ("hair", "body"):
         mc = [rc for rc in raw_chains if rc["mesh"] == mesh_tag]
         bone_budget = MAX_PHYS_BONES_BY_MESH[mesh_tag]
